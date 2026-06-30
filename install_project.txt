@@ -1,0 +1,10 @@
+mkdir build && cd build
+
+cmake .. \
+-DCMAKE_BUILD_TYPE=Release \
+-DMFEM_DIR=/opt/mfem \
+-DGTest_DIR=/opt/googletest
+
+
+make 
+make install
