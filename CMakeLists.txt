@@ -6,11 +6,11 @@ set(CMAKE_CXX_STANDARD          20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS        OFF)
 
-if(NOT CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/install" CACHE PATH "Installation prefix" FORCE)
+if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/install/build" CACHE PATH "" FORCE)
 endif()
 
-set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib;$ORIGIN")
+set(CMAKE_INSTALL_RPATH "$ORIGIN/lib;$ORIGIN")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
@@ -43,17 +43,31 @@ find_package(MPI REQUIRED COMPONENTS C CXX)
 message(STATUS "Found MPI: ${MPI_CXX_FOUND} (C=${MPI_C_FOUND})")
 
 # ────────────────────────────────────────────────
-# MFEM + MUMPS + HYPRE в ТВОЁМ стиле (только /opt/ пути)
+# Пути до зависимостей (переопределяются через -D)
 # ────────────────────────────────────────────────
-set(MFEM_PREFIX     "/opt/mfem")
-set(MUMPS_PREFIX    "/opt/mumps")
-set(HYPRE_PREFIX    "/opt/hypre")
-set(METIS_PREFIX    "/opt/metis")
-set(PARMETIS_PREFIX "/opt/parmetis")
-set(GKLIB_PREFIX    "/opt/gklib")
-set(SCALAPACK_PREFIX    "/opt/scalapack")
-set(PETSC_PREFIX    "/opt/petsc")
-set(SLEPC_PREFIX    "/opt/slepc")
+set(MFEM_PREFIX      "/opt/mfem"       CACHE PATH "Path to MFEM")
+set(MUMPS_PREFIX     "/opt/mumps"      CACHE PATH "Path to MUMPS")
+set(HYPRE_PREFIX     "/opt/hypre"      CACHE PATH "Path to HYPRE")
+set(METIS_PREFIX     "/opt/metis"      CACHE PATH "Path to METIS")
+set(PARMETIS_PREFIX  "/opt/parmetis"   CACHE PATH "Path to ParMETIS")
+set(GKLIB_PREFIX     "/opt/gklib"      CACHE PATH "Path to GKlib")
+set(SCALAPACK_PREFIX "/opt/scalapack"  CACHE PATH "Path to ScaLAPACK")
+set(PETSC_PREFIX     "/opt/petsc"      CACHE PATH "Path to PETSc")
+set(SLEPC_PREFIX     "/opt/slepc"      CACHE PATH "Path to SLEPc")
+set(OPENMPI_PREFIX   "/opt/openmpi"    CACHE PATH "Path to OpenMPI")
+set(OPENBLAS_PREFIX  "/opt/openblas"   CACHE PATH "Path to OpenBLAS")
+
+set(INSTALL_LIB_DIRS
+    ${MFEM_PREFIX}/lib
+    ${HYPRE_PREFIX}/lib
+    ${MUMPS_PREFIX}/lib
+    ${METIS_PREFIX}/lib
+    ${PARMETIS_PREFIX}/lib
+    ${PETSC_PREFIX}/lib
+    ${SLEPC_PREFIX}/lib
+    ${SCALAPACK_PREFIX}/lib
+    ${OPENBLAS_PREFIX}/lib
+)
 
 
 # ====================== MFEM_LIBRARY ======================
@@ -113,7 +127,8 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         INTERFACE ${GKLIB_PREFIX}/lib
         INTERFACE ${GKLIB_PREFIX}/lib64
         INTERFACE ${SCALAPACK_PREFIX}/lib
-        INTERFACE /opt/openmpi/lib             # ← для всех -lmpi_usempif08 и т.д.
+        INTERFACE ${OPENMPI_PREFIX}/lib
+        INTERFACE ${OPENBLAS_PREFIX}/lib
         INTERFACE /usr/lib
         INTERFACE /usr/lib64
         INTERFACE /usr/lib/x86_64-linux-gnu    # ← для -lscalapack, -lopenblas и т.п.
@@ -129,6 +144,21 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         -lstdc++ -ldl -fopenmp
     )
 endif()
+
+# ────────────────────────────────────────────────
+# Debug: вывод всех префиксов
+# ────────────────────────────────────────────────
+message(STATUS "MFEM_PREFIX      = ${MFEM_PREFIX}")
+message(STATUS "MUMPS_PREFIX     = ${MUMPS_PREFIX}")
+message(STATUS "HYPRE_PREFIX     = ${HYPRE_PREFIX}")
+message(STATUS "METIS_PREFIX     = ${METIS_PREFIX}")
+message(STATUS "PARMETIS_PREFIX  = ${PARMETIS_PREFIX}")
+message(STATUS "GKLIB_PREFIX     = ${GKLIB_PREFIX}")
+message(STATUS "SCALAPACK_PREFIX = ${SCALAPACK_PREFIX}")
+message(STATUS "PETSC_PREFIX     = ${PETSC_PREFIX}")
+message(STATUS "SLEPC_PREFIX     = ${SLEPC_PREFIX}")
+message(STATUS "OPENMPI_PREFIX   = ${OPENMPI_PREFIX}")
+message(STATUS "OPENBLAS_PREFIX  = ${OPENBLAS_PREFIX}")
 
 # ────────────────────────────────────────────────
 # Executable
@@ -149,6 +179,25 @@ target_link_libraries(mfem_test
 
 enable_testing()
 add_test(NAME MFEM_Unit_Tests COMMAND mfem_test)
+
+install(TARGETS mfem_test DESTINATION .)
+
+foreach(_libdir IN LISTS INSTALL_LIB_DIRS)
+    if(EXISTS ${_libdir})
+        install(CODE "
+            file(GLOB _files \"${_libdir}/lib*.so*\")
+            foreach(_f IN LISTS _files)
+                file(COPY \${_f} DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\")
+            endforeach()
+        ")
+    endif()
+endforeach()
+
+install(CODE "
+    execute_process(
+        COMMAND python3 \"${CMAKE_SOURCE_DIR}/cmake/patch_rpath.py\" \"\${CMAKE_INSTALL_PREFIX}/lib\"
+    )
+")
 
 # Post-build DLLs (Windows) — без изменений
 if(MSYS OR MINGW OR WIN32)

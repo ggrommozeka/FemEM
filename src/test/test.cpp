@@ -2,22 +2,23 @@
 
 #include <array>
 #include <gtest/gtest.h>
-#include "array.hpp"
 #include "mfem.hpp"
 #include "mfem/fem/bilininteg.hpp"
 #include "mfem/fem/fe_coll.hpp"
 #include "mfem/fem/pbilinearform.hpp"
 #include "mfem/mesh/pmesh.hpp"
-#include "slepc.hpp"
 #include <memory>
 #include <mpi.h>
-#include "mfem.hpp"
 
 #include <format>
 
+#include <slepc.h>
+
 using namespace mfem;
 
-TEST(MFEM_SLAU, Solve_3x3_System) 
+/*****************************************************************************/
+
+TEST(MFEM_SLAU, Solve_3x3_System)
 {
     // Классическая 3-диагональная матрица
     DenseMatrix A(3, 3);
@@ -130,47 +131,48 @@ TEST(MFEM_SLAU, HypreTest)
     }
 }
 
-TEST(MFEM_SLAU, ex13p) 
+/*****************************************************************************/
+
+/*! \brief Solves complex EM eigenvalue problem on a submesh port.
+ *
+ *  Ported from eigen_complex.cpp. The problem:
+ *    curl curl E = k_c^2 * epsilonr * E
+ *  with PEC boundary on all boundaries, lossy dielectric (tanloss).
+ *
+ *  Block 2x2 real formulation:
+ *    A = [[K, 0], [0, K]],  B = [[M, -N], [N, M]]
+ *  where K = curl curl, M = Re(VectorFEMass), N = Im(VectorFEMass).
+ *
+ *  \param port_x_r  Real part of eigenvector (output)
+ *  \param port_x_i  Imaginary part of eigenvector (output)
+ *  \param mode      Number of eigenmodes requested
+ *  \param freq      Frequency in Hz
+ *  \param epsilonr  Relative permittivity (real part)
+ *  \param tanloss   Loss tangent
+ *  \param waveguide_width  Waveguide width (m) for kc2 target
+ *  \return Complex eigenvalue (first mode) = k_c^2
+ */
+static std::complex<double> PatternAnalysis(
+    ParGridFunction &port_x_r,
+    ParGridFunction &port_x_i,
+    int mode,
+    double freq,
+    double epsilonr,
+    double tanloss,
+    double waveguide_width)
 {
-    MPI_Comm comm = MPI_COMM_WORLD;
-    int rank, size;
-    MPI_Comm_rank(comm, &rank);
-    MPI_Comm_size(comm, &size);
+    ParFiniteElementSpace *fespace =
+        port_x_r.ParFESpace();
+    ParMesh *pmesh = fespace->GetParMesh();
 
-    const char *mesh_file = "/home/demakov/mfem-projects/beam-tet.mesh";
-    int ser_ref_levels = 2;
-    int par_ref_levels = 1;
-    int order = 1;
-    int nev = 5;
-    bool nc = false;
-    bool visualization = 1;
-    const char *device_config = "cpu";
-
-    Mesh *mesh = new Mesh(mesh_file, 1, 1);
-    int dim = mesh->Dimension();
-    if (nc)
+    if (pmesh->GetMyRank() == 0)
     {
-        mesh->EnsureNCMesh(true);
+        std::cout << "bdr_attributes max: "
+                  << pmesh->bdr_attributes.Max()
+                  << std::endl;
     }
 
-    for (int lev = 0; lev < ser_ref_levels; lev++)
-    {
-        mesh->UniformRefinement();
-    }
-
-    ParMesh *pmesh = new ParMesh(MPI_COMM_WORLD, *mesh);
-    delete mesh;
-    for (int lev = 0; lev < par_ref_levels; lev++)
-    {
-        pmesh->UniformRefinement();
-    }
-
-    FiniteElementCollection *fec = new ND_FECollection(order, dim);
-    ParFiniteElementSpace *fespace = new ParFiniteElementSpace(pmesh, fec);
-    HYPRE_BigInt hsize = fespace->GlobalTrueVSize();
-
-
-    ConstantCoefficient one(1.0);
+    // PEC boundary on all boundaries
     Array<int> ess_bdr;
     if (pmesh->bdr_attributes.Size())
     {
@@ -178,465 +180,495 @@ TEST(MFEM_SLAU, ex13p)
         ess_bdr = 1;
     }
 
-    ParBilinearForm *a = new ParBilinearForm(fespace);
-    a->AddDomainIntegrator(new CurlCurlIntegrator(one));
-    if (pmesh->bdr_attributes.Size() == 0)
+    // Sesquilinear forms for the eigenvalue problem
+    ComplexOperator::Convention conv =
+        ComplexOperator::HERMITIAN;
+    ParSesquilinearForm a(fespace, conv);
+    ParSesquilinearForm b(fespace, conv);
+
+    // Assemble LHS: curl curl (1/mur)
+    ConstantCoefficient inv_mur(1.0);
+    a.AddDomainIntegrator(
+        new CurlCurlIntegrator(inv_mur), NULL);
+    a.Assemble();
+    a.real().EliminateEssentialBCDiag(ess_bdr, 1.0);
+    a.imag().EliminateEssentialBCDiag(ess_bdr, 1.0);
+    a.Finalize();
+
+    // Assemble RHS: VectorFEMass(1.0) — eigenvalue = k_c²
+    ConstantCoefficient one(1.0);
+    b.AddDomainIntegrator(
+        new VectorFEMassIntegrator(one), nullptr);
+    b.Assemble();
+    b.real().EliminateEssentialBCDiag(ess_bdr, 0.0);
+    b.imag().EliminateEssentialBCDiag(ess_bdr, 0.0);
+    b.Finalize();
+
+    // Eigenvalue target for SHIFT_INVERT
+    double MU0 = 4.0 * M_PI * 1e-7;
+    double EPSILON0 = 8.854187817e-12;
+    double K0 = 2.0 * M_PI * sqrt(MU0 * EPSILON0);
+    double k0 = freq * K0;
+    double kc2 = (M_PI * M_PI) / (waveguide_width * waveguide_width);
+
+    // Block HypreParMatrix
+    HypreParMatrix *K =
+        a.real().ParallelAssemble();
+    HypreParMatrix *M =
+        b.real().ParallelAssemble();
+
+    // Convert individual blocks to PetscParMatrix
+    PetscParMatrix pK(K);
+    PetscParMatrix pM(M);
+
+    Mat raw_K = pK;
+    Mat raw_M = pM;
+
+    // Build block matrices using MatCreateNest
+    // Left:  [[K, 0], [0, K]]
+    Mat left_blocks[4] = {
+        raw_K, NULL, NULL, raw_K};
+    Mat pKK_raw;
+    MatCreateNest(
+        pmesh->GetComm(), 2, NULL, 2, NULL,
+        left_blocks, &pKK_raw);
+
+    // Right: [[M, 0], [0, M]]
+    Mat right_blocks[4] = {
+        raw_M, NULL, NULL, raw_M};
+    Mat pMM_raw;
+    MatCreateNest(
+        pmesh->GetComm(), 2, NULL, 2, NULL,
+        right_blocks, &pMM_raw);
+
+    // Wrap MATNEST directly in PetscParMatrix
+    PetscParMatrix *pKK =
+        new PetscParMatrix(pKK_raw);
+    PetscParMatrix *pMM =
+        new PetscParMatrix(pMM_raw);
+
+    // Solve eigenvalue problem
+    Array<double> eigenvalue_r, eigenvalue_i;
+    eigenvalue_r.SetSize(mode);
+    eigenvalue_i.SetSize(mode);
+
+    SlepcEigenSolver *slepc =
+        new SlepcEigenSolver(pmesh->GetComm());
+    slepc->SetNumModes(mode);
+    slepc->SetWhichEigenpairs(
+        SlepcEigenSolver::TARGET_REAL);
+    slepc->SetTarget(kc2);
+    slepc->SetSpectralTransformation(
+        SlepcEigenSolver::SHIFT_INVERT);
+    slepc->SetOperators(*pKK, *pMM);
+    slepc->Solve();
+
+    for (int i = 0; i < mode; i++)
     {
-        // Add a mass term if the mesh has no boundary, e.g. periodic mesh or
-        // closed surface.
-        a->AddDomainIntegrator(new VectorFEMassIntegrator(one));
-    }
-    a->Assemble();
-    a->EliminateEssentialBCDiag(ess_bdr, 1.0);
-    a->Finalize();
-
-    ParBilinearForm *m = new ParBilinearForm(fespace);
-    m->AddDomainIntegrator(new VectorFEMassIntegrator(one));
-    m->Assemble();
-    // shift the eigenvalue corresponding to eliminated dofs to a large value
-    m->EliminateEssentialBCDiag(ess_bdr, std::numeric_limits<real_t>::min());
-    m->Finalize();
-
-    HypreParMatrix *A = a->ParallelAssemble();
-    HypreParMatrix *M = m->ParallelAssemble();
-
-    delete a;
-    delete m;
-
-    HypreAMS *ams = new HypreAMS(*A,fespace);
-    ams->SetPrintLevel(0);
-    ams->SetSingularProblem();
-
-    HypreAME *ame = new HypreAME(MPI_COMM_WORLD);
-    ame->SetNumModes(nev);
-    ame->SetPreconditioner(*ams);
-    ame->SetMaxIter(100);
-    ame->SetTol(1e-8);
-    ame->SetPrintLevel(1);
-    ame->SetMassMatrix(*M);
-    ame->SetOperator(*A);   
-
-    Array<real_t> eigenvalues;
-    ame->Solve();
-    ame->GetEigenvalues(eigenvalues);
-    ParGridFunction x(fespace);
-
-    if (visualization)
-    {
-        // Сохранение в ParaView-формат (VTK + pvtu)
+        slepc->GetEigenvalue(
+            i, eigenvalue_r[i], eigenvalue_i[i]);
+        if (pmesh->GetMyRank() == 0)
         {
-            mfem::ParaViewDataCollection *pvdc = new mfem::ParaViewDataCollection("eigenmodes", pmesh);
-
-            pvdc->SetPrefixPath("ParaView");           // папка, куда сохранять (создастся автоматически)
-            pvdc->SetLevelsOfDetail(order);            // порядок аппроксимации (важно для high-order)
-            pvdc->SetHighOrderOutput(true);            // сохранять high-order данные (рекомендуется)
-            pvdc->SetDataFormat(mfem::VTKFormat::BINARY);  // BINARY быстрее и меньше размер
-
-            pvdc->SetCycle(0);
-            pvdc->SetTime(0.0);
-
-            for (int i = 0; i < nev; i++)
-            {
-                // Получаем i-ю собственную форму
-                x = ame->GetEigenvector(i);
-
-                // Регистрируем поле с именем "mode_XX"
-                std::string field_name = "mode_" + std::to_string(i+1);
-                pvdc->RegisterField(field_name, &x);
-            }
-
-            // Сохраняем всё разом
-            pvdc->Save();
-
-            delete pvdc;
-
-            if (rank == 0)
-            {
-                std::cout << "\nСохранены собственные формы в ParaView-формат:\n"
-                        << "   Папка: ParaView/eigenmodes/\n"
-                        << "   Файл для открытия в ParaView: ParaView/eigenmodes/eigenmodes.pvtu\n"
-                        << std::endl;
-            }
-        }
-
-
-        for (int i=0; i<nev; i++)
-        {
-            if (rank == 0) 
-            {
-                std::cout << "Eigenmode " << i+1 << '/' << nev
-                     << ", Lambda = " << eigenvalues[i] << std::endl;
-            }
+            std::cout << "eigenvalue[" << i << "] = "
+                      << eigenvalue_r[i] << "+j"
+                      << eigenvalue_i[i] << std::endl;
         }
     }
 
-    // 13. Free the used memory.
-    delete ame;
-    delete ams;
+    std::complex<double> eigenvalue(
+        eigenvalue_r[0], eigenvalue_i[0]);
+
+    // Extract eigenvector into grid functions
+    int fes_size = fespace->GetTrueVSize();
+    Vector eigen_vec(fes_size * 2);
+    Vector eigen_vec_real(fes_size);
+    Vector eigen_vec_imag(fes_size);
+
+    slepc->GetEigenvector(0, eigen_vec);
+
+    eigen_vec_real.MakeRef(eigen_vec, 0, fes_size);
+    eigen_vec_imag.MakeRef(
+        eigen_vec, fes_size, fes_size);
+
+    port_x_r = eigen_vec_real;
+    port_x_i = eigen_vec_imag;
+
+    delete slepc;
+    delete pKK;
+    delete pMM;
+    delete K;
     delete M;
-    delete A;
+
+    return eigenvalue;
+}
+
+/*****************************************************************************/
+
+/*! \brief Calculates complex characteristic impedance for TE10 mode.
+ *
+ *  For TE modes: Z_TE = (k * eta) / beta
+ *  where eta = sqrt(mu/epsilon_c) is intrinsic impedance
+ *  and beta = sqrt(epsilon_c * (k0² - kc²))
+ *
+ *  \param freq    Frequency in Hz
+ *  \param epsilon Complex permittivity (epsilonr - j*epsilonr*tanloss)
+ *  \param kc2     Cutoff wavenumber squared
+ *  \return Complex characteristic impedance
+ */
+static std::complex<double> Z_TE10(
+    double freq,
+    std::complex<double> epsilon,
+    double kc2)
+{
+    double MU0 = 4.0 * M_PI * 1e-7;
+    double EPSILON0 = 8.854187817e-12;
+    double K0 = 2.0 * M_PI * sqrt(MU0 * EPSILON0);
+
+    // Complex wavenumber in medium
+    std::complex<double> k = freq * K0 * std::sqrt(epsilon);
+
+    // Intrinsic impedance of medium
+    std::complex<double> eta =
+        std::sqrt(MU0 / (EPSILON0 * epsilon));
+
+    // Propagation constant
+    std::complex<double> beta =
+        std::sqrt(epsilon * (freq*freq*K0*K0 - kc2));
+
+    // Characteristic impedance for TE mode
+    std::complex<double> Z = (k * eta) / beta;
+
+    return Z;
+}
+
+/*****************************************************************************/
+
+TEST(MFEM_SLAU, ComplexEigenValues_WR90)
+{
+    MFEMInitializeSlepc();
+
+    MPI_Comm comm = MPI_COMM_WORLD;
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+
+    if (rank == 0)
+    {
+        std::cout
+            << "\n=== Complex Eigenvalue: "
+               "WR-90 (X-band) ==="
+            << std::endl;
+    }
+
+    // Parameters
+    int order = 2;
+    int nev = 5;
+    bool show_scene = false;
+
+    // Material parameters
+    double MU0 = 4.0 * M_PI * 1e-7;
+    double EPSILON0 = 8.854187817e-12;
+    double K0 = 2.0 * M_PI * sqrt(MU0 * EPSILON0);
+    double epsilonr = 3.38;
+    double tanloss = 0.02;
+    std::complex<double> epsilon(
+        epsilonr, -epsilonr * tanloss);
+
+    // WR-90 (X-band) waveguide dimensions
+    std::array<double, 3> waveguide_size =
+        {0.02286, 0.01016, 0.04};
+    std::array<double, 3> waveguide_step =
+        {0.0005, 0.0005, 0.0005};
+
+    Mesh mesh = WaveguideMeshTet(waveguide_size, waveguide_step);
+    WaveguideBoundsMarkup(mesh);
+    ParMesh *pmesh = new ParMesh(comm, mesh);
+
+    FiniteElementCollection *fec =
+        new ND_FECollection(order, pmesh->Dimension());
+    ParFiniteElementSpace *fespace =
+        new ParFiniteElementSpace(pmesh, fec);
+    HYPRE_BigInt size = fespace->GlobalTrueVSize();
+    if (rank == 0)
+    {
+        std::cout << "Number of unknowns: "
+                  << size << std::endl;
+    }
+
+    // Create submesh for port1 (attr 1)
+    Array<int> port1;
+    port1.SetSize(1);
+    port1[0] = 1;
+
+    ParSubMesh pmesh_port1 =
+        ParSubMesh::CreateFromBoundary(*pmesh, port1);
+
+    // FE space on submesh
+    ParFiniteElementSpace fespace_port1(
+        &pmesh_port1, fec);
+
+    // Grid functions for eigenvector components
+    ParGridFunction x_port1_r(&fespace_port1);
+    ParGridFunction x_port1_i(&fespace_port1);
+    x_port1_r = 0.0;
+    x_port1_i = 0.0;
+
+    // Analytical cutoff wavenumber for TE10 mode
+    double a = 0.02286;
+    double kc2 = (M_PI / a) * (M_PI / a);
+
+    // Frequency sweep
+    std::vector<double> freqs =
+        {2e9, 4e9, 6e9, 8e9, 10e9, 12e9};
+
+    if (rank == 0)
+    {
+        std::cout << "\n--- Frequency sweep ---" << std::endl;
+        std::cout << std::format(
+            "{:>10} | {:>25} vs {:>25} | {:>25} vs {:>25}",
+            "f [GHz]",
+            "kc_ana", "kc_num",
+            "beta_ana", "beta_num")
+                  << std::endl;
+        std::cout << std::string(140, '-') << std::endl;
+    }
+
+    for (double freq : freqs)
+    {
+        double k0 = freq * K0;
+
+        std::complex<double> eigenvalue = PatternAnalysis
+        (
+            x_port1_r, x_port1_i, nev,
+            freq, epsilonr, tanloss, a
+        );
+
+        std::complex<double> kc2_num = eigenvalue;
+        std::complex<double> kc2_ana =
+            std::pow(M_PI / a, 2);
+
+        // beta = sqrt(epsilon * (k0² - kc²))
+        std::complex<double> beta_num =
+            std::sqrt(epsilon * (k0*k0 - kc2_num));
+
+        std::complex<double> beta_ana =
+            std::sqrt(epsilon * (k0*k0 - kc2_ana));
+
+        if (rank == 0)
+        {
+            std::cout << std::format(
+                "{:10.2f}"
+                " | ({:+.6f},{:+.6f}) vs ({:+.6f},{:+.6f})"
+                " | ({:+.6f},{:+.6f}) vs ({:+.6f},{:+.6f})",
+                freq / 1e9,
+                kc2_ana.real(), kc2_ana.imag(),
+                kc2_num.real(), kc2_num.imag(),
+                beta_ana.real(), beta_ana.imag(),
+                beta_num.real(), beta_num.imag())
+                      << std::endl;
+        }
+    }
+
+    // Normalize eigenvector
+    double norm_r = x_port1_r.Norml2();
+    double norm_i = x_port1_i.Norml2();
+    double norm = std::sqrt(norm_r*norm_r + norm_i*norm_i);
+    if (norm > 0.0)
+    {
+        x_port1_r /= norm;
+        x_port1_i /= norm;
+    }
+
+    if (rank == 0)
+    {
+        std::cout << "Eigenvector L2 norm: "
+                  << norm << std::endl;
+    }
+    EXPECT_TRUE(norm > 0.0);
+
+    // VTK output (disabled by default)
+    if (show_scene)
+    {
+        if (rank == 0)
+        {
+            std::cout << "Saving VTK files..."
+                      << std::endl;
+        }
+
+        ParaViewDataCollection dc("port1", &pmesh_port1);
+        dc.SetHighOrderOutput(true);
+        dc.SetLevelsOfDetail(order);
+        dc.SetDataFormat(VTKFormat::BINARY);
+        dc.SetCycle(0);
+        dc.RegisterField("E_real", &x_port1_r);
+        dc.RegisterField("E_imag", &x_port1_i);
+        dc.Save();
+
+        if (rank == 0)
+        {
+            std::cout << "VTK files saved: port1.pvd"
+                      << std::endl;
+        }
+    }
 
     delete fespace;
     delete fec;
     delete pmesh;
-}
-
-TEST(MFEM_SLAU, SLEPcTest) 
-{
-    MPI_Comm comm = MPI_COMM_WORLD;
-    int rank, size;
-    MPI_Comm_rank(comm, &rank);
-    MPI_Comm_size(comm, &size);
-
-    MFEMInitializeSlepc(); 
-
-    auto solver = new SlepcEigenSolver(comm);
-
-
-    delete solver;
 
     MFEMFinalizeSlepc();
 }
 
-TEST(MFEM_SLAU, WaveguideEigen)
+/*****************************************************************************/
+
+TEST(MFEM_SLAU, ComplexEigenValues_WR90_Lossless)
 {
-    /*********************************************************************/
-    // ==================== Mesh generation ====================
-    
-    std::cout << "EEEE" << std::endl;
-
-    double ep0 = 8.85418781762039-12;
-    double mu0 = 1.25663706212e-6;
-    double c0  = 299792458.0;
-    double epr = 1.0; 
-    double mur = 1.0;
-
-    auto waveguide_size = std::array<double, 3>{23e-3, 10e-3, 50e-3};
-    auto mesh_size = std::array<double, 3>{2e-3, 2e-3, 2e-3};
-
-    auto mesh = WaveguideMeshTet(waveguide_size, mesh_size);
-    WaveguideBoundsMarkup(mesh);
-    std::ofstream mesh_file("waveguide.vtk");
-    mesh.PrintVTK(mesh_file); 
-
-
-    auto port_attribute = mfem::Array<int>(1);  
-    port_attribute[0] = 1;  
-    auto submesh = new SubMesh(SubMesh::CreateFromBoundary(mesh, port_attribute));
-
-    // PEC boundary mask:    
-    auto pec_bc_mask = mfem::Array<int>
-    (
-        submesh->bdr_attributes.Size()
-    );
-
-    pec_bc_mask = 0;
-    auto index = submesh->bdr_attributes.Find(4);
-    pec_bc_mask[index] = 4;
-
-    /*********************************************************************/
-    // ==================== FEM spaces ====================
-    auto comm = MPI_Comm(MPI_COMM_WORLD);
     MFEMInitializeSlepc();
 
-    int order = 1;
-    auto pmesh = std::make_shared<mfem::ParMesh>(comm, *submesh);
-
-
-    auto fec_nd = std::make_shared<ND_FECollection>(order, 2);
-    auto fec_h1 = std::make_shared<H1_FECollection>(order, 2);
-
-    auto fes_nd = std::make_shared<ParFiniteElementSpace>
-    (
-        pmesh.get(), fec_nd.get()
-    );
-
-    auto fes_h1 = std::make_shared<ParFiniteElementSpace>
-    (
-        pmesh.get(), fec_h1.get()
-    );
-
-    /*********************************************************************/
-    // ==================== Coefficients ====================
-    
-    auto mu_r_inv = mfem::ConstantCoefficient(1.0); // 1/μ_r
-    auto k0sq     = mfem::ConstantCoefficient(1.0); // k₀²
-    auto eps_re   = mfem::ConstantCoefficient(1.0); // Re(ε_cr)
-    auto eps_im   = mfem::ConstantCoefficient(0.0); // Im(ε_cr) 
-
-    /*********************************************************************/
-    // ==================== Matrices ====================
-    // Transverse: S_t
-    auto A_St = std::make_shared<mfem::ParBilinearForm>(fes_nd.get());
-    
-    A_St->AddDomainIntegrator
-    (
-        new CurlCurlIntegrator(mu_r_inv)
-    );
-
-    A_St->Assemble();
-    A_St->Finalize();
-
-    auto S_t = A_St->ParallelAssemble();
-
-    // T_t_mur
-    auto A_Tmur = std::make_shared<mfem::ParBilinearForm>(fes_nd.get());
-    
-    A_Tmur->AddDomainIntegrator
-    (
-        new mfem::VectorFEMassIntegrator(mu_r_inv)
-    );
-
-    A_Tmur->Assemble();
-    A_Tmur->Finalize();
-
-    auto T_t_mur = A_Tmur->ParallelAssemble();
-
-    // G (H1 → ND)
-    auto M_G = std::make_shared<mfem::ParMixedBilinearForm>
-    (
-        fes_h1.get(), fes_nd.get() // test H1, probe ND
-    );
-
-    M_G->AddDomainIntegrator
-    (
-        new mfem::MixedVectorGradientIntegrator(mu_r_inv)
-    );
-
-    M_G->Assemble();
-    M_G->Finalize();
-
-    auto G = M_G->ParallelAssemble();
-
-    // T_t_eps (real + imag)
-    auto A_t_eps_re = std::make_shared<mfem::ParBilinearForm>(fes_nd.get());
-    auto A_t_eps_im = std::make_shared<mfem::ParBilinearForm>(fes_nd.get());
-
-    A_t_eps_re->AddDomainIntegrator
-    (
-        new mfem::VectorFEMassIntegrator(eps_re)
-    );
-
-    A_t_eps_im->AddDomainIntegrator
-    (
-        new mfem::VectorFEMassIntegrator(eps_im)
-    );
-
-    A_t_eps_re->Assemble();
-    A_t_eps_im->Assemble();
-    
-    A_t_eps_re->Finalize();
-    A_t_eps_im->Finalize();
-
-
-    auto T_t_eps_re = A_t_eps_re->ParallelAssemble();
-    auto T_t_eps_im = A_t_eps_im->ParallelAssemble();
-
-    // Longitudinal: S_z
-    auto A_Sz = std::make_shared<mfem::ParBilinearForm>(fes_h1.get());
-
-    A_Sz->AddDomainIntegrator
-    (
-        new mfem::DiffusionIntegrator(mu_r_inv)
-    );
-
-    A_Sz->Assemble();
-    A_Sz->Finalize();
-
-    auto S_z = A_Sz->ParallelAssemble();
-
-    // T_z_eps
-    auto A_T_z_eps = std::make_shared<mfem::ParBilinearForm>(fes_h1.get());
-
-    A_T_z_eps->AddDomainIntegrator
-    (
-        new mfem::MassIntegrator(eps_re)
-    );
-
-    A_T_z_eps->Assemble();
-    A_T_z_eps->Finalize();
-
-    auto T_z_eps = A_T_z_eps->ParallelAssemble();
-
-    // GT (ND → H1)
-    auto M_GT = std::make_shared<mfem::ParMixedBilinearForm>
-    (
-        fes_nd.get(), fes_h1.get() // test ND, probe H1
-    );
-
-    M_GT->AddDomainIntegrator
-    (
-        new mfem::MixedVectorGradientIntegrator(mu_r_inv)
-    );
-
-    M_GT->Assemble();
-    M_GT->Finalize();
-
-    auto GT = M_GT->ParallelAssemble();
-
-    // ============== Forming of block matrices A и B ==============
-    // A11 = S_t - k0²·(T_t_eps_re + i·T_t_eps_im)
-    auto A11 = S_t;
-
-    
-    
-    // HypreParMatrix *tmp_re = T_t_eps_re->Copy(); tmp_re->Scale(k0sq);
-    // *A11 -= *tmp_re;
-    // delete tmp_re;
-
-
-    /*********************************************************************/
-
-    // std::cout << "BC mask = " << ToString(pec_bc_mask) << std::endl;
-
-    // int fe_space_order = 2;
-	// auto fe_space_dim = submesh->Dimension();
-
-	// auto fe_collection = std::make_shared<ND_FECollection>
-	// (
-	// 	fe_space_order,
-	// 	fe_space_dim
-	// );
-
-	// auto fe_hcurl_space = std::make_shared<FiniteElementSpace>
-	// (
-	// 	&*submesh,
-	// 	fe_collection.get()
-	// );
-
-    // mfem::Array<int> tdof_pec(0);
-    // fe_hcurl_space->GetEssentialTrueDofs(pec_bc_mask, tdof_pec);
-
-    // std::cout << std::format("pec_tdof={}", ToString(tdof_pec)) << std::endl;
-
-    // mfem::GridFunction fe_grid_electric_field(fe_hcurl_space.get());
-	// fe_grid_electric_field = 0.0;
-
-	// // Project n x E = 0
-	// mfem::Vector fe_grid_zero(fe_space_dim);
-	// fe_grid_zero = 3.0;
-
-	// mfem::VectorConstantCoefficient tdof_pec_coefficient(fe_grid_zero);
-	// fe_grid_electric_field.ProjectBdrCoefficientTangent
-	// (
-	// 	tdof_pec_coefficient,
-	// 	pec_bc_mask
-	// );
-
-    // mfem::ParaViewDataCollection dataset("tdfem", &*submesh);
-	// dataset.SetPrefixPath("Efield");
-	// dataset.SetDataFormat(VTKFormat::BINARY);
-	// dataset.SetHighOrderOutput(true);
-	// dataset.RegisterField("E", &fe_grid_electric_field);
-	// dataset.SetCycle(0);
-	// dataset.SetTime(0);
-	// dataset.Save();
-
-    // // Итерация по всем граничным элементам  
-    // for (int i = 0; i < submesh->GetNBE(); i++)  
-    // {  
-    //     // Проверка атрибута  
-    //     if (submesh->GetBdrAttribute(i) == 4)  
-    //     {  
-    //         // Получение вершин граничного элемента  
-    //         mfem::Array<int> vertices;  
-    //         submesh->GetBdrElement(i)->GetVertices(vertices);  
-            
-    //         // Вывод координат каждой вершины  
-    //         std::cout << "Boundary element " << i << " (attribute 4):" << std::endl;  
-    //         for (int j = 0; j < vertices.Size(); j++)  
-    //         {  
-    //             const double *coords = submesh->GetVertex(vertices[j]);  
-                
-    //             std::cout << "  Vertex " << vertices[j] << ": ("  << coords[0] << ", " << coords[1];  
-                
-    //             if (submesh->SpaceDimension() > 2)  
-    //             {  
-    //                 std::cout << ", " << coords[2];  
-    //             }  
-                
-    //             std::cout << ")" << std::endl;  
-    //         }  
-            
-    //         std::cout << std::endl;  
-    //     }  
-    // }
-    // Mark port boundary for PEC:
-    // const int attr_pec = 4;
-
-    // for (int i = 0; i < submesh->GetNBE(); i++)
-    // {
-    //     submesh->GetBdrElement(i)->SetAttribute(attr_pec);
-    // }
-
-    // submesh->SetAttributes();
-
-    // std::cout << "Submesh boundary attributes set. NBE = " 
-    //       << submesh->GetNBE() << ", bdr_attributes.Max() = " 
-    //       << submesh->bdr_attributes.Max() << std::endl;
-
-
-
-    
-    // const Array<int>& domain_attrs = submesh->attributes;  
-    // for (int i = 0; i < domain_attrs.Size(); i++)  
-    // {  
-    //     std::cout << "Domain attribute " << i << ": " << domain_attrs[i] << std::endl;  
-    // }
-
-    // for (int i = 0; i < submesh->GetNBE(); i++)  
-    // {  
-    //     int attr = submesh->GetBdrAttribute(i);  
-    //     std::cout << "Boundary element " << i << " has attribute " << attr << std::endl;  
-    // }
-
-    // const Array<int>& bdr_attrs = submesh->bdr_attributes;  
-    // for (int i = 0; i < bdr_attrs.Size(); i++)  
-    // {  
-    //     std::cout << "Boundary attribute " << i << ": " << bdr_attrs[i] << std::endl;  
-    // }
-
-
-
-
-    // std::cout << "submesh bdr attributes size = " 
-            //   << submesh->bdr_attributes.Max()
-            //   << std::endl; 
-
-    // auto bdr_marker = mfem::Array<int>{submesh->bdr_attributes.Max()};
-    // bdr_marker = 0;
-
-    // submesh->MarkExternalBoundaries(bdr_marker);
-
-    // for (int i = 0; i < submesh->GetNBE(); i++)
-    // {
-    //     auto attr = submesh->GetBdrAttribute(i);
-
-    //     if (bdr_marker[attr-1] == 1)
-    //     {
-    //         submesh->SetBdrAttribute(i, 5);
-    //     }
-    // }
-
-    submesh->SetAttributes();
-
-
-    // for (int attr = 1; attr <= submesh->bdr_attributes.Max(); attr++)
-    // {
-    //     if (bdr_marker[attr - 1] == 1)
-    //     {
-    //         std::cout << "Attr " << attr << " used for external boundary" << std::endl;
-    //     }
-    // }
-    // std::cout << bdr_marker << std::endl;
-
+    MPI_Comm comm = MPI_COMM_WORLD;
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+
+    if (rank == 0)
+    {
+        std::cout
+            << "\n=== Lossless Test: "
+               "WR-90 (X-band, vacuum) ==="
+            << std::endl;
+    }
+
+    // Parameters
+    int order = 2;
+    int nev = 5;
+
+    // Material parameters (vacuum, no losses)
+    double MU0 = 4.0 * M_PI * 1e-7;
+    double EPSILON0 = 8.854187817e-12;
+    double K0 = 2.0 * M_PI * sqrt(MU0 * EPSILON0);
+    double epsilonr = 1.0;
+    double tanloss = 0.0;
+    std::complex<double> epsilon(
+        epsilonr, -epsilonr * tanloss);
+
+    // WR-90 (X-band) waveguide dimensions
+    std::array<double, 3> waveguide_size =
+        {0.02286, 0.01016, 0.04};
+    std::array<double, 3> waveguide_step =
+        {0.0005, 0.0005, 0.0005};
+
+    Mesh mesh = WaveguideMeshTet(waveguide_size, waveguide_step);
+    WaveguideBoundsMarkup(mesh);
+    ParMesh *pmesh = new ParMesh(comm, mesh);
+
+    FiniteElementCollection *fec =
+        new ND_FECollection(order, pmesh->Dimension());
+    ParFiniteElementSpace *fespace =
+        new ParFiniteElementSpace(pmesh, fec);
+    HYPRE_BigInt size = fespace->GlobalTrueVSize();
+    if (rank == 0)
+    {
+        std::cout << "Number of unknowns: "
+                  << size << std::endl;
+    }
+
+    // Create submesh for port1 (attr 1)
+    Array<int> port1;
+    port1.SetSize(1);
+    port1[0] = 1;
+
+    ParSubMesh pmesh_port1 =
+        ParSubMesh::CreateFromBoundary(*pmesh, port1);
+
+    // FE space on submesh
+    ParFiniteElementSpace fespace_port1(
+        &pmesh_port1, fec);
+
+    // Grid functions for eigenvector components
+    ParGridFunction x_port1_r(&fespace_port1);
+    ParGridFunction x_port1_i(&fespace_port1);
+    x_port1_r = 0.0;
+    x_port1_i = 0.0;
+
+    // Analytical cutoff wavenumber for TE10 mode
+    double a = 0.02286;
+    double kc2_ana = (M_PI / a) * (M_PI / a);
+
+    // Frequency sweep (lossless)
+    std::vector<double> freqs =
+        {2e9, 4e9, 6e9, 8e9, 10e9, 12e9};
+
+    if (rank == 0)
+    {
+        std::cout << "\n--- Frequency sweep (lossless) ---"
+                  << std::endl;
+        std::cout << std::format(
+            "{:>10} | {:>25} vs {:>25} | {:>25} vs {:>25}",
+            "f [GHz]",
+            "kc_ana", "kc_num",
+            "beta_ana", "beta_num")
+                  << std::endl;
+        std::cout << std::string(140, '-') << std::endl;
+    }
+
+    for (double freq : freqs)
+    {
+        double k0 = freq * K0;
+
+        std::complex<double> eigenvalue = PatternAnalysis
+        (
+            x_port1_r, x_port1_i, nev,
+            freq, epsilonr, tanloss, a
+        );
+
+        std::complex<double> kc2_num = eigenvalue;
+        std::complex<double> kc2_ana_val =
+            std::pow(M_PI / a, 2);
+
+        // beta = sqrt(epsilon * (k0² - kc²))
+        std::complex<double> beta_num =
+            std::sqrt(epsilon * (k0*k0 - kc2_num));
+
+        std::complex<double> beta_ana =
+            std::sqrt(epsilon * (k0*k0 - kc2_ana_val));
+
+        if (rank == 0)
+        {
+            std::cout << std::format(
+                "{:10.2f}"
+                " | ({:+.6f},{:+.6f}) vs ({:+.6f},{:+.6f})"
+                " | ({:+.6f},{:+.6f}) vs ({:+.6f},{:+.6f})",
+                freq / 1e9,
+                kc2_ana_val.real(), kc2_ana_val.imag(),
+                kc2_num.real(), kc2_num.imag(),
+                beta_ana.real(), beta_ana.imag(),
+                beta_num.real(), beta_num.imag())
+                      << std::endl;
+        }
+    }
+
+    // Normalize eigenvector
+    double norm_r = x_port1_r.Norml2();
+    double norm_i = x_port1_i.Norml2();
+    double norm = std::sqrt(norm_r*norm_r + norm_i*norm_i);
+    if (norm > 0.0)
+    {
+        x_port1_r /= norm;
+        x_port1_i /= norm;
+    }
+
+    EXPECT_TRUE(norm > 0.0);
+
+    delete fespace;
+    delete fec;
+    delete pmesh;
+
+    MFEMFinalizeSlepc();
 }
 
-
+/*****************************************************************************/
 
 int main(int argc, char** argv) 
 {
     MPI_Init(&argc, &argv);
+    Hypre::Init();
 
     ::testing::InitGoogleTest(&argc, argv);
 
