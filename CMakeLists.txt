@@ -7,12 +7,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS        OFF)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/install/build" CACHE PATH "" FORCE)
+    set(CMAKE_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/install" CACHE PATH "" FORCE)
 endif()
 
-set(CMAKE_INSTALL_RPATH "$ORIGIN/lib;$ORIGIN")
+set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
 set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
 # ────────────────────────────────────────────────
@@ -63,10 +63,12 @@ set(INSTALL_LIB_DIRS
     ${MUMPS_PREFIX}/lib
     ${METIS_PREFIX}/lib
     ${PARMETIS_PREFIX}/lib
+    ${GKLIB_PREFIX}/lib
     ${PETSC_PREFIX}/lib
     ${SLEPC_PREFIX}/lib
     ${SCALAPACK_PREFIX}/lib
     ${OPENBLAS_PREFIX}/lib
+    ${OPENMPI_PREFIX}/lib
 )
 
 
@@ -84,15 +86,10 @@ target_include_directories(MFEM_LIBRARY
 
 target_link_directories(MFEM_LIBRARY
     INTERFACE ${MFEM_PREFIX}/lib
-    INTERFACE ${MFEM_PREFIX}/lib64
     INTERFACE ${HYPRE_PREFIX}/lib
-    INTERFACE ${HYPRE_PREFIX}/lib64
-    INTERFACE ${METIS_PREFIX}/lib          # ← добавлено
-    INTERFACE ${METIS_PREFIX}/lib64
-    INTERFACE ${PARMETIS_PREFIX}/lib       # ← добавлено
-    INTERFACE ${PARMETIS_PREFIX}/lib64
-    INTERFACE ${GKLIB_PREFIX}/lib          # ← добавлено
-    INTERFACE ${GKLIB_PREFIX}/lib64
+    INTERFACE ${METIS_PREFIX}/lib
+    INTERFACE ${PARMETIS_PREFIX}/lib
+    INTERFACE ${GKLIB_PREFIX}/lib
     INTERFACE ${PETSC_PREFIX}/lib
     INTERFACE ${SLEPC_PREFIX}/lib
 )
@@ -119,19 +116,14 @@ target_include_directories(MUMPS_LIBRARY
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_directories(MUMPS_LIBRARY
         INTERFACE ${MUMPS_PREFIX}/lib
-        INTERFACE ${MUMPS_PREFIX}/lib64
-        INTERFACE ${METIS_PREFIX}/lib          # ← добавлено
-        INTERFACE ${METIS_PREFIX}/lib64
-        INTERFACE ${PARMETIS_PREFIX}/lib       # ← добавлено
-        INTERFACE ${PARMETIS_PREFIX}/lib64
+        INTERFACE ${METIS_PREFIX}/lib
+        INTERFACE ${PARMETIS_PREFIX}/lib
         INTERFACE ${GKLIB_PREFIX}/lib
-        INTERFACE ${GKLIB_PREFIX}/lib64
         INTERFACE ${SCALAPACK_PREFIX}/lib
         INTERFACE ${OPENMPI_PREFIX}/lib
         INTERFACE ${OPENBLAS_PREFIX}/lib
         INTERFACE /usr/lib
-        INTERFACE /usr/lib64
-        INTERFACE /usr/lib/x86_64-linux-gnu    # ← для -lscalapack, -lopenblas и т.п.
+        INTERFACE /usr/lib/x86_64-linux-gnu
     )
 
     target_link_libraries(MUMPS_LIBRARY INTERFACE
@@ -160,17 +152,38 @@ message(STATUS "SLEPC_PREFIX     = ${SLEPC_PREFIX}")
 message(STATUS "OPENMPI_PREFIX   = ${OPENMPI_PREFIX}")
 message(STATUS "OPENBLAS_PREFIX  = ${OPENBLAS_PREFIX}")
 
+set(CMAKE_BUILD_RPATH
+    "${MFEM_PREFIX}/lib"
+    "${HYPRE_PREFIX}/lib"
+    "${METIS_PREFIX}/lib"
+    "${PARMETIS_PREFIX}/lib"
+    "${GKLIB_PREFIX}/lib"
+    "${PETSC_PREFIX}/lib"
+    "${SLEPC_PREFIX}/lib"
+    "${MUMPS_PREFIX}/lib"
+    "${SCALAPACK_PREFIX}/lib"
+    "${OPENBLAS_PREFIX}/lib"
+    "${OPENMPI_PREFIX}/lib"
+)
+
 # ────────────────────────────────────────────────
 # Executable
 # ────────────────────────────────────────────────
-add_executable(mfem_test
-    src/test/test.cpp
+add_executable(unit_test
+    src/test/main.cpp
+    src/test/eigen/rectangular_waveguide.cpp
+    src/test/sparam/rectangular_waveguide.cpp
 )
 
-target_include_directories(mfem_test PRIVATE src/test)
+target_include_directories(unit_test
+    PRIVATE
+        src/test
+        src/test/eigen
+        src/test/sparam
+)
 
-target_link_libraries(mfem_test 
-    PRIVATE 
+target_link_libraries(unit_test
+    PRIVATE
         MFEM_LIBRARY
         MUMPS_LIBRARY
         MPI::MPI_CXX
@@ -178,9 +191,9 @@ target_link_libraries(mfem_test
 )
 
 enable_testing()
-add_test(NAME MFEM_Unit_Tests COMMAND mfem_test)
+add_test(NAME MFEM_Unit_Tests COMMAND unit_test)
 
-install(TARGETS mfem_test DESTINATION .)
+install(TARGETS unit_test DESTINATION bin)
 
 foreach(_libdir IN LISTS INSTALL_LIB_DIRS)
     if(EXISTS ${_libdir})

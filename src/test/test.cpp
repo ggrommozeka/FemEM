@@ -592,8 +592,19 @@ TEST(MFEM_SLAU, ComplexEigenValues_WR90_Lossless)
     double kc2_ana = (M_PI / a) * (M_PI / a);
 
     // Frequency sweep (lossless)
-    std::vector<double> freqs =
-        {2e9, 4e9, 6e9, 8e9, 10e9, 12e9};
+    auto freqs = std::vector<double>
+    {
+        6e9, 6.25e9, 6.5e9, 6.75e9, 
+        7e9, 7.25e9, 7.5e9, 7.75e9, 
+        8e9, 8.25e9, 8.5e9, 8.75e9, 
+        9e9, 9.25e9, 9.5e9, 9.75e9, 
+        10e9, 10.25e9, 10.5e9, 10.75e9, 
+        11e9, 11.25e9, 11.5e9, 11.75e9, 
+        12e9, 12.25e9, 12.5e9, 12.75e9, 
+        13e9, 13.25e9, 13.5e9, 13.75e9, 
+        14e9, 14.25e9, 14.5e9, 14.75e9, 
+        15e9
+    };
 
     if (rank == 0)
     {

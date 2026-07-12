@@ -1,0 +1,407 @@
+/*! \file Auxiliary.hpp
+*   \brief Auxiliary helper functions for eigenmode analysis.
+*/
+
+#pragma once
+
+#include "mfem.hpp"
+
+#include <array>
+#include <complex>
+#include <iostream>
+#include <vector>
+
+#include <petscksp.h>
+#include <slepceps.h>
+
+/*****************************************************************************/
+
+/*! \brief Generate a rectangular waveguide mesh (tets).
+*
+*  Creates a uniform tetrahedral mesh centered at the origin.
+*  \param size   {Lx, Ly, Lz}
+*  \param step   {hx, hy, hz}
+*/
+inline mfem::Mesh WaveguideMeshTet
+(
+    std::array<double, 3> size,
+    std::array<double, 3> step
+)
+{
+    double Lx = size[0], Ly = size[1], Lz = size[2];
+    double hx = step[0], hy = step[1], hz = step[2];
+    int nx = std::max(1, (int)(Lx / hx));
+    int ny = std::max(1, (int)(Ly / hy));
+    int nz = std::max(1, (int)(Lz / hz));
+
+    mfem::Mesh mesh = mfem::Mesh::MakeCartesian3D
+    (
+        nx, ny, nz, mfem::Element::TETRAHEDRON, Lx, Ly, Lz
+    );
+
+    // Shift to center at origin
+    for (int i = 0; i < mesh.GetNV(); i++)
+    {
+        double *v = mesh.GetVertex(i);
+        v[0] -= Lx / 2;
+        v[1] -= Ly / 2;
+        v[2] -= Lz / 2;
+    }
+
+    return mesh;
+}
+
+/*****************************************************************************/
+
+/*! \brief Set boundary attributes for waveguide.
+*
+*  Attributes: 1 = port1 (z = −Lz/2), 2 = port2 (z = +Lz/2), 3 = walls.
+*/
+inline void WaveguideBoundsMarkup(mfem::Mesh &mesh)
+{
+    // Determine Lz from vertices
+    double zmin = 1e30, zmax = -1e30;
+    for (int i = 0; i < mesh.GetNV(); i++)
+    {
+        const double *v = mesh.GetVertex(i);
+        zmin = std::min(zmin, v[2]);
+        zmax = std::max(zmax, v[2]);
+    }
+
+    // Tolerance for floating-point comparison
+    double eps = 1e-12 * (zmax - zmin);
+
+    for (int i = 0; i < mesh.GetNBE(); i++)
+    {
+        mfem::Element *el = mesh.GetBdrElement(i);
+        mfem::Array<int> verts;
+        el->GetVertices(verts);
+        bool on_zmin = true, on_zmax = true;
+        for (int j = 0; j < verts.Size(); j++)
+        {
+            const double *v = mesh.GetVertex(verts[j]);
+            if (std::abs(v[2] - zmin) > eps) on_zmin = false;
+            if (std::abs(v[2] - zmax) > eps) on_zmax = false;
+        }
+        if (on_zmin)      el->SetAttribute(1);
+        else if (on_zmax) el->SetAttribute(2);
+        else              el->SetAttribute(3);
+    }
+}
+
+/*****************************************************************************/
+
+/*! \brief Generate a list of frequencies from start to end with given step.
+*/
+inline std::vector<double> LinspaceFreqs
+(
+    double start,
+    double end,
+    double step
+)
+{
+    std::vector<double> freqs;
+    for (double f = start; f <= end + 1e-12; f += step)
+    {
+        freqs.push_back(f);
+    }
+    return freqs;
+}
+
+/*****************************************************************************/
+
+/*! \brief Compute voltage integral V = ∫ E·dl on the port.
+*
+*  Vertical path at x=0, y=-b/2 → +b/2, integrates Ey component
+*  (per the TE10 field definition where Ey is dominant).
+*  Uses point sampling via FindPoints + trapezoidal rule.
+*/
+inline void ComputeVoltage
+(
+    std::complex<double> &V,
+    mfem::ParGridFunction &gf_r,
+    mfem::ParGridFunction &gf_i,
+    double a,
+    double b,
+    double z_port,
+    mfem::ParMesh &pmesh
+)
+{
+    int npts = 201;
+    double dy = b / (npts - 1);
+    mfem::DenseMatrix pt_mat(3, npts);
+    for (int j = 0; j < npts; j++)
+    {
+        pt_mat(0, j) = 0.0;
+        pt_mat(1, j) = -b/2 + j * dy;
+        pt_mat(2, j) = z_port;
+    }
+
+    mfem::Array<int> elem_id;
+    mfem::Array<mfem::IntegrationPoint> ips;
+    pmesh.FindPoints(pt_mat, elem_id, ips, false);
+
+    double Vr = 0.0, Vi = 0.0;
+    for (int j = 0; j < npts; j++)
+    {
+        if (elem_id[j] < 0) continue;
+
+        mfem::Vector Er, Ei;
+        gf_r.GetVectorValue(elem_id[j], ips[j], Er);
+        gf_i.GetVectorValue(elem_id[j], ips[j], Ei);
+
+        double coeff = (j == 0 || j == npts - 1) ? 0.5 * dy : dy;
+        if (Er.Size() >= 2)
+        {
+            Vr += Er[1] * coeff;
+            Vi += Ei[1] * coeff;
+        }
+    }
+
+    MPI_Comm comm = pmesh.GetComm();
+    MPI_Allreduce(MPI_IN_PLACE, &Vr, 1, MPI_DOUBLE, MPI_SUM, comm);
+    MPI_Allreduce(MPI_IN_PLACE, &Vi, 1, MPI_DOUBLE, MPI_SUM, comm);
+
+    V = std::complex<double>(Vr, Vi);
+}
+
+/*****************************************************************************/
+
+/*! \brief Compute Poynting flux Pz = ½ ∫ (E × H*)·ẑ dS on the port.
+*
+*  Uses the simplified formula (Eq. 16 from the theory doc):
+*  Pz = 0.5 * conj(gamma/(j·ω·μ₀)) * ∫ |E_t|² dS
+*  avoiding explicit H-field evaluation.
+*/
+inline void ComputePz
+(
+    std::complex<double> &Pz,
+    mfem::ParGridFunction &gf_r,
+    mfem::ParGridFunction &gf_i,
+    std::complex<double> gamma,
+    double freq,
+    mfem::ParFiniteElementSpace &fespace,
+    mfem::ParMesh &pmesh
+)
+{
+    double MU0 = 4.0 * M_PI * 1e-7;
+    double omega = 2.0 * M_PI * freq;
+
+    // prefactor = conj(gamma / (j * omega * MU0))
+    std::complex<double> j(0.0, 1.0);
+    std::complex<double> pref =
+        std::conj(gamma / (j * omega * MU0));
+
+    double norm2 = 0.0;
+
+    for (int e = 0; e < pmesh.GetNE(); e++)
+    {
+        mfem::ElementTransformation *tr =
+            pmesh.GetElementTransformation(e);
+        const mfem::FiniteElement &fe = *fespace.GetFE(e);
+        int int_order = 2 * fe.GetOrder() + 3;
+        const mfem::IntegrationRule &ir =
+            mfem::IntRules.Get(tr->GetGeometryType(), int_order);
+
+        for (int q = 0; q < ir.GetNPoints(); q++)
+        {
+            const mfem::IntegrationPoint &ip = ir.IntPoint(q);
+            tr->SetIntPoint(&ip);
+
+            mfem::Vector Er, Ei;
+            gf_r.GetVectorValue(e, ip, Er);
+            gf_i.GetVectorValue(e, ip, Ei);
+
+            if (Er.Size() < 3) continue;
+
+            double w = ip.weight * tr->Weight();
+            norm2 += (Er[0]*Er[0] + Ei[0]*Ei[0]
+                   +  Er[1]*Er[1] + Ei[1]*Ei[1]) * w;
+        }
+    }
+
+    MPI_Comm comm = pmesh.GetComm();
+    MPI_Allreduce(MPI_IN_PLACE, &norm2, 1, MPI_DOUBLE, MPI_SUM, comm);
+
+    // Pz = 0.5 * conj(gamma / (j·ω·μ₀)) * ∫ |E_t|² dS
+    Pz = 0.5 * pref * norm2;
+}
+
+/*****************************************************************************/
+
+/*! \brief Complex eigenvalue analysis on a 2D port cross-section.
+*
+*  Solves curl-curl eigenproblem on port submesh using SLEPc shift-invert
+*  spectral transformation around `target`.
+*
+*  \param[out] eigenvalues      Found eigenvalues (ne × 1)
+*  \param mode                  Number of requested eigenvalues
+*  \param buffer                Extra eigenvalues to help convergence
+*  \param target                Target shift for shift-invert
+*  \param freq                  Operating frequency (Hz)
+*  \param epsilonr              Relative permittivity
+*  \param tanloss               Loss tangent
+*  \param waveguide_width       Width of waveguide (for kc threshold)
+*  \param[out] initial_space    Eigenvectors as PetscParVectors
+*  \param fespace               Port FE space
+*  \param pmesh                 Port mesh
+*/
+inline void PatternAnalysisAll(
+    std::vector<std::complex<double>> &eigenvalues,
+    int mode,
+    int buffer,
+    double target,
+    double freq,
+    double epsilonr,
+    double tanloss,
+    double waveguide_width,
+    std::vector<mfem::PetscParVector*> &initial_space,
+    mfem::ParFiniteElementSpace &fespace,
+    mfem::ParMesh &pmesh)
+{
+    MPI_Comm comm = pmesh.GetComm();
+    int myrank, nranks;
+    MPI_Comm_rank(comm, &myrank);
+    MPI_Comm_size(comm, &nranks);
+
+    for (auto *v : initial_space)
+    {
+        delete v;
+    }
+    initial_space.clear();
+
+    int nlocal = fespace.GetTrueVSize();
+    HYPRE_BigInt *tdof_offsets = fespace.GetTrueDofOffsets();
+
+    mfem::Array<int> ess_bdr;
+    if (pmesh.bdr_attributes.Size())
+    {
+        ess_bdr.SetSize(pmesh.bdr_attributes.Max());
+        ess_bdr = 1;
+    }
+
+    mfem::ComplexOperator::Convention conv =
+        mfem::ComplexOperator::HERMITIAN;
+    mfem::ParSesquilinearForm a(&fespace, conv);
+    mfem::ParSesquilinearForm b(&fespace, conv);
+
+    mfem::ConstantCoefficient inv_mur(1.0);
+    a.AddDomainIntegrator(
+        new mfem::CurlCurlIntegrator(inv_mur), NULL);
+    a.Assemble();
+    a.real().EliminateEssentialBCDiag(ess_bdr, 1.0);
+    a.imag().EliminateEssentialBCDiag(ess_bdr, 1.0);
+    a.Finalize();
+
+    mfem::ConstantCoefficient one(1.0);
+    b.AddDomainIntegrator(
+        new mfem::VectorFEMassIntegrator(one), nullptr);
+    b.Assemble();
+    mfem::Array<int> ess_tdofs;
+    if (ess_bdr.Size() > 0)
+    {
+        fespace.GetEssentialTrueDofs(ess_bdr, ess_tdofs);
+    }
+    if (ess_tdofs.Size() > 0)
+    {
+        b.real().EliminateEssentialBCDiag(ess_bdr, 0.0);
+        b.imag().EliminateEssentialBCDiag(ess_bdr, 0.0);
+    }
+    b.Finalize();
+
+    mfem::HypreParMatrix *K = a.real().ParallelAssemble();
+    mfem::HypreParMatrix *M = b.real().ParallelAssemble();
+
+    mfem::PetscParMatrix pK(K);
+    mfem::PetscParMatrix pM(M);
+
+    Mat raw_K = pK;
+    Mat raw_M = pM;
+
+    Mat left_blocks[4] = {raw_K, NULL, NULL, raw_K};
+    Mat pKK_raw;
+    MatCreateNest(
+        pmesh.GetComm(), 2, NULL, 2, NULL,
+        left_blocks, &pKK_raw);
+
+    Mat right_blocks[4] = {raw_M, NULL, NULL, raw_M};
+    Mat pMM_raw;
+    MatCreateNest(
+        pmesh.GetComm(), 2, NULL, 2, NULL,
+        right_blocks, &pMM_raw);
+
+    mfem::PetscParMatrix *pKK =
+        new mfem::PetscParMatrix(pKK_raw);
+    mfem::PetscParMatrix *pMM =
+        new mfem::PetscParMatrix(pMM_raw);
+
+    int total = mode + buffer;
+    mfem::Array<double> eigenvalue_r, eigenvalue_i;
+    eigenvalue_r.SetSize(total);
+    eigenvalue_i.SetSize(total);
+
+    mfem::SlepcEigenSolver *eps_solver =
+        new mfem::SlepcEigenSolver(pmesh.GetComm());
+    eps_solver->SetNumModes(total);
+    eps_solver->SetWhichEigenpairs(
+        mfem::SlepcEigenSolver::TARGET_REAL);
+    eps_solver->SetTarget(target);
+    eps_solver->SetSpectralTransformation(
+        mfem::SlepcEigenSolver::SHIFT_INVERT);
+    eps_solver->SetOperators(*pKK, *pMM);
+
+    if (!initial_space.empty())
+    {
+        PetscInt n = initial_space.size();
+        std::vector<Vec> vecs(n);
+        for (int i = 0; i < n; i++)
+        {
+            vecs[i] = static_cast<Vec>(
+                *initial_space[i]);
+        }
+        EPSSetInitialSpace(
+            static_cast<mfem::slepc::EPS>(*eps_solver),
+            n, vecs.data());
+    }
+
+    eps_solver->Solve();
+
+    eigenvalues.resize(total);
+    for (int i = 0; i < total; i++)
+    {
+        eps_solver->GetEigenvalue(
+            i, eigenvalue_r[i], eigenvalue_i[i]);
+        eigenvalues[i] = std::complex<double>(
+            eigenvalue_r[i], eigenvalue_i[i]);
+    }
+
+    HYPRE_BigInt local_tdofs =
+        tdof_offsets[myrank + 1] - tdof_offsets[myrank];
+
+    for (int i = 0; i < total; i++)
+    {
+        mfem::PetscParVector *pv = NULL;
+        if (local_tdofs > 0)
+        {
+            int local_vec_size = 2 * (int)local_tdofs;
+            mfem::Vector eigen_vec(local_vec_size);
+            eps_solver->GetEigenvector(i, eigen_vec);
+            pv = new mfem::PetscParVector(
+                pmesh.GetComm(), eigen_vec, true);
+        }
+        else
+        {
+            pv = new mfem::PetscParVector(
+                pmesh.GetComm(), tdof_offsets[nranks], tdof_offsets);
+        }
+        initial_space.push_back(pv);
+    }
+
+    delete eps_solver;
+    delete pKK;
+    delete pMM;
+    delete K;
+    delete M;
+}
+
+/*****************************************************************************/
