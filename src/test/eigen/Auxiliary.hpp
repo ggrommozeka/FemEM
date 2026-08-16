@@ -91,6 +91,72 @@ inline void WaveguideBoundsMarkup(mfem::Mesh &mesh)
 
 /*****************************************************************************/
 
+/*! \brief Generate a partially-filled rectangular waveguide mesh (tets).
+*
+*  Creates a uniform tetrahedral mesh centered at the origin, with two
+*  volume material regions separated by the y-coordinate.
+*
+*  Volume attributes:
+*    1 — dielectric (y ∈ [−height/2, thickness − height/2])
+*    2 — air         (y ∈ [thickness − height/2, +height/2])
+*
+*  Boundary attributes (via WaveguideBoundsMarkup):
+*    1 — port1 (z = −Lz/2), 2 — port2 (z = +Lz/2), 3 — walls
+*
+*  Dimensions (from OpenParEM partially-filled waveguide test):
+*    width = 0.02 m, height = 0.009 m, length = 0.04 m,
+*    dielectric thickness = 0.0045 m.
+*/
+inline mfem::Mesh PartiallyFilledWaveguideMesh
+(
+    std::array<double, 3> step
+)
+{
+    double width = 0.02;
+    double height = 0.009;
+    double length = 0.04;
+    double thickness = 0.0045;
+
+    double hx = step[0], hy = step[1], hz = step[2];
+    int nx = std::max(1, (int)(width / hx));
+    int ny = std::max(1, (int)(height / hy));
+    int nz = std::max(1, (int)(length / hz));
+
+    mfem::Mesh mesh = mfem::Mesh::MakeCartesian3D
+    (
+        nx, ny, nz, mfem::Element::TETRAHEDRON, width, height, length
+    );
+
+    // Shift to center at origin
+    for (int i = 0; i < mesh.GetNV(); i++)
+    {
+        double *v = mesh.GetVertex(i);
+        v[0] -= width / 2;
+        v[1] -= height / 2;
+        v[2] -= length / 2;
+    }
+
+    // Volume attributes: 1 = dielectric, 2 = air
+    double y_boundary = thickness - height / 2;
+    for (int e = 0; e < mesh.GetNE(); e++)
+    {
+        mfem::Element *el = mesh.GetElement(e);
+        mfem::Array<int> verts;
+        el->GetVertices(verts);
+        double y_sum = 0.0;
+        for (int j = 0; j < verts.Size(); j++)
+        {
+            y_sum += mesh.GetVertex(verts[j])[1];
+        }
+        double y_centroid = y_sum / verts.Size();
+        el->SetAttribute((y_centroid < y_boundary) ? 1 : 2);
+    }
+
+    return mesh;
+}
+
+/*****************************************************************************/
+
 /*! \brief Generate a list of frequencies from start to end with given step.
 */
 inline std::vector<double> LinspaceFreqs
