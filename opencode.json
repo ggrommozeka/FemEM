@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    ".opencode/instructions/coding-style.md",
+    ".opencode/instructions/deepwiki-routing.md",
+    ".opencode/instructions/build-rules.md",
+    ".opencode/skills/opencode-router/SKILL.md"
+],
+  "mcp": {
+    "deepwiki": {
+      "type": "remote",
+      "url": "https://mcp.deepwiki.com/mcp",
+      "enabled": true
+    }
+  }
+}
