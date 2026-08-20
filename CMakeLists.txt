@@ -167,33 +167,62 @@ set(CMAKE_BUILD_RPATH
 )
 
 # ────────────────────────────────────────────────
-# Executable
+# Tests: each test is a separate executable, built from its own .cpp
+# file in its own folder. Test folders are grouped by the type of the
+# simulated structure: RectangularWaveguide, CoaxialWaveguide,
+# TEMWaveguide, Microstrip, Coplanar (the last four are empty placeholders).
+# Result files (CSV, plots, VTK collections) are written by the tests
+# into the folder where the test source lives (TEST_SOURCE_DIR).
+# Tests are run directly, e.g. ./<test_name>, without mpirun
+# (MPI is initialised in singleton mode inside main()).
 # ────────────────────────────────────────────────
-add_executable(unit_test
-    src/test/main.cpp
-    src/test/eigen/rectangular_waveguide.cpp
-    src/test/sparam/rectangular_waveguide.cpp
-)
-
-target_include_directories(unit_test
-    PRIVATE
-        src/test
-        src/test/eigen
-        src/test/sparam
-)
-
-target_link_libraries(unit_test
-    PRIVATE
-        MFEM_LIBRARY
-        MUMPS_LIBRARY
-        MPI::MPI_CXX
-        GTest::gtest_main
+set(TEST_CPP_SOURCES
+    src/test/RectangularWaveguide/complex_eigenvalues_wr90_lossless/complex_eigenvalues_wr90_lossless.cpp
+    src/test/RectangularWaveguide/part_filled_port_extract/part_filled_port_extract.cpp
+    src/test/RectangularWaveguide/rectangular_waveguide_te10/rectangular_waveguide_te10.cpp
+    src/test/RectangularWaveguide/rectangular_waveguide_te10_sweep/rectangular_waveguide_te10_sweep.cpp
+    src/test/slau/solve_3x3_system/solve_3x3_system.cpp
+    src/test/slau/eigen_test/eigen_test.cpp
+    src/test/slau/hypre_test/hypre_test.cpp
 )
 
 enable_testing()
-add_test(NAME MFEM_Unit_Tests COMMAND unit_test)
 
-install(TARGETS unit_test DESTINATION bin)
+foreach(_test_source IN LISTS TEST_CPP_SOURCES)
+    get_filename_component(_test_dir "${_test_source}" DIRECTORY)
+    get_filename_component(_test_dir "${_test_dir}" ABSOLUTE)
+    get_filename_component(_test_name "${_test_dir}" NAME)
+
+    add_executable(${_test_name} "${_test_source}")
+
+    target_include_directories(${_test_name}
+        PRIVATE
+            src/test
+    )
+
+    # The test knows its own folder (TEST_SOURCE_DIR) and the project
+    # scripts (TEST_SCRIPTS_DIR), so it leaves its results right next
+    # to itself.
+    target_compile_definitions(${_test_name}
+        PRIVATE
+            "TEST_SOURCE_DIR=\"${_test_dir}\""
+            "TEST_SCRIPTS_DIR=\"${CMAKE_SOURCE_DIR}/scripts\""
+    )
+
+    target_link_libraries(${_test_name}
+        PRIVATE
+            MFEM_LIBRARY
+            MUMPS_LIBRARY
+            MPI::MPI_CXX
+            GTest::gtest_main
+    )
+
+    add_test(NAME ${_test_name} COMMAND ${_test_name}
+        WORKING_DIRECTORY "${_test_dir}"
+    )
+
+    install(TARGETS ${_test_name} DESTINATION bin)
+endforeach()
 
 foreach(_libdir IN LISTS INSTALL_LIB_DIRS)
     if(EXISTS ${_libdir})

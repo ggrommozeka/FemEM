@@ -1,3 +1,9 @@
 build/
 RAG/
 install/
+
+# Test result files (generated at runtime next to the tests)
+*.csv
+*.png
+PartFilled_mesh.pvd
+PartFilled_mesh*/

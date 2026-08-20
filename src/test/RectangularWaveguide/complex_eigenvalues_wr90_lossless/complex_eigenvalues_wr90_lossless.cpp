@@ -1,12 +1,13 @@
-/*! \file rectangular_waveguide.cpp
-*   \brief Eigenvalue tests for a rectangular waveguide (WR-90 / X-band).
+/*! \file complex_eigenvalues_wr90_lossless.cpp
+*   \brief Eigenvalue test for a lossless rectangular waveguide (WR-90 / X-band).
 *
 *  Solves the complex EM eigenvalue problem on a sub-mesh port:
 *    curl curl E = k_c^2 * epsilonr * E
-*  using a block 2x2 real formulation with SLEPc.
+*  using a block 2x2 real formulation with SLEPc. All result files
+*  (CSV, plots) are written into the folder of this test.
 */
 
-#include "Auxiliary.hpp"
+#include "../Auxiliary.hpp"
 
 #include <array>
 #include <complex>
@@ -94,7 +95,9 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
     std::vector<double> freqs =
         LinspaceFreqs(6e9, 15e9, 0.25e9);
 
-    std::ofstream csv("WR90_lossless_results.csv");
+    std::string csv_path =
+        std::string(TEST_SOURCE_DIR) + "/WR90_lossless_results.csv";
+    std::ofstream csv(csv_path);
     csv << "mode,freq_GHz,"
         << "kc2_num,kc2_ana,"
         << "alpha,beta,"
@@ -253,59 +256,28 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
 
     MFEMFinalizeSlepc();
 
-    std::string cmd = "python3 ../scripts/plot_propagation.py WR90_lossless_results.csv";
+    std::string cmd = "python3 " TEST_SCRIPTS_DIR
+        "/plot_propagation.py " + csv_path;
     std::system(cmd.c_str());
 }
 
 /*****************************************************************************/
 
-TEST(Eigen, PartFilled_PortExtract)
+/*! \brief Entry point: initialises MPI, HYPRE and GoogleTest, then runs
+ *         the test. Run directly, no mpirun needed.
+ */
+int main(int argc, char** argv)
 {
-    MPI_Comm comm = MPI_COMM_WORLD;
-    int rank;
-    MPI_Comm_rank(comm, &rank);
+    MPI_Init(&argc, &argv);
+    Hypre::Init();
 
-    int order = 2;
+    ::testing::InitGoogleTest(&argc, argv);
 
-    // Create 3D partially-filled waveguide mesh
-    Mesh mesh = PartiallyFilledWaveguideMesh({0.0005, 0.0005, 0.0005});
-    WaveguideBoundsMarkup(mesh);
+    int result = RUN_ALL_TESTS();
 
-    ParMesh *pmesh = new ParMesh(comm, mesh);
+    MPI_Finalize();
 
-    if (rank == 0)
-    {
-        std::cout << "\n=== Partially-Filled Waveguide Mesh ===\n"
-                  << "Elements: " << mesh.GetNE() << "\n"
-                  << "Volume attrs: 1=dielectric, 2=air\n"
-                  << "Boundary attrs: 1=port1, 2=port2, 3=walls\n"
-                  << std::endl;
-    }
-
-    // L2 scalar field: element material attribute
-    L2_FECollection l2_fec(0, pmesh->Dimension());
-    ParFiniteElementSpace l2_fes(pmesh, &l2_fec);
-    ParGridFunction mat_attr(&l2_fes);
-    for (int e = 0; e < pmesh->GetNE(); e++)
-    {
-        mat_attr(e) = pmesh->GetAttribute(e);
-    }
-
-    // Save via ParaViewDataCollection
-    ParaViewDataCollection dc("PartFilled_mesh", pmesh);
-    dc.SetHighOrderOutput(true);
-    dc.SetLevelsOfDetail(order);
-    dc.SetDataFormat(VTKFormat::BINARY);
-    dc.SetCycle(0);
-    dc.RegisterField("material", &mat_attr);
-    dc.Save();
-
-    if (rank == 0)
-    {
-        std::cout << "Saved PartFilled_mesh.pvd\n" << std::endl;
-    }
-
-    delete pmesh;
+    return result;
 }
 
 /*****************************************************************************/
