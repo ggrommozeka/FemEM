@@ -4,6 +4,7 @@ Reads CSV from the S-parameter sweep test and produces:
   1) WR90_S11_S21_mag.png  — |S11| and |S21| vs frequency
   2) WR90_S11_S21_phase.png — phase of S11 and S21 vs frequency
   3) WR90_S_matrix_full.png — 2x2 subplot with all four S-parameter magnitudes
+  4) WR90_port_gamma.png — port-mode attenuation and phase constants
 """
 
 import matplotlib.pyplot as plt
@@ -99,6 +100,37 @@ def plot_full_matrix(df, output_path=None):
     plt.close(fig)
 
 
+def plot_port_gamma(df, output_path=None):
+    if not {"alpha1", "alpha2", "beta1", "beta2"}.issubset(df.columns):
+        return
+
+    fig, axes = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+    axes[0].plot(df["freq_GHz"], df["alpha1"], linewidth=2,
+                 label=r"$\alpha_1$")
+    axes[0].plot(df["freq_GHz"], df["alpha2"], linestyle="--",
+                 linewidth=2, label=r"$\alpha_2$")
+    axes[0].set_ylabel(r"Attenuation $\alpha$ (1/m)")
+    axes[0].legend()
+    axes[0].grid(True, alpha=0.3)
+
+    axes[1].plot(df["freq_GHz"], df["beta1"], linewidth=2,
+                 label=r"$\beta_1$")
+    axes[1].plot(df["freq_GHz"], df["beta2"], linestyle="--",
+                 linewidth=2, label=r"$\beta_2$")
+    axes[1].set_xlabel("Frequency (GHz)")
+    axes[1].set_ylabel(r"Phase constant $\beta$ (rad/m)")
+    axes[1].legend()
+    axes[1].grid(True, alpha=0.3)
+    fig.suptitle("Complex port-mode propagation constant")
+    plt.tight_layout()
+
+    if output_path:
+        fig.savefig(output_path, dpi=150, bbox_inches="tight")
+        print(f"Saved plot to {output_path}")
+
+    plt.close(fig)
+
+
 def main():
     import sys
 
@@ -117,6 +149,7 @@ def main():
     plot_magnitudes(df, base / "WR90_S11_S21_mag.png")
     plot_phase(df, base / "WR90_S11_S21_phase.png")
     plot_full_matrix(df, base / "WR90_S_matrix_full.png")
+    plot_port_gamma(df, base / "WR90_port_gamma.png")
 
 
 if __name__ == "__main__":

@@ -179,8 +179,10 @@ set(CMAKE_BUILD_RPATH
 set(TEST_CPP_SOURCES
     src/test/RectangularWaveguide/complex_eigenvalues_wr90_lossless/complex_eigenvalues_wr90_lossless.cpp
     src/test/RectangularWaveguide/part_filled_port_extract/part_filled_port_extract.cpp
+    src/test/RectangularWaveguide/part_filled_waveguide_sparam/part_filled_waveguide_sparam.cpp
     src/test/RectangularWaveguide/rectangular_waveguide_te10/rectangular_waveguide_te10.cpp
     src/test/RectangularWaveguide/rectangular_waveguide_te10_sweep/rectangular_waveguide_te10_sweep.cpp
+    src/test/Microstrip/coupled_microstrip_modes/coupled_microstrip_modes.cpp
     src/test/slau/solve_3x3_system/solve_3x3_system.cpp
     src/test/slau/eigen_test/eigen_test.cpp
     src/test/slau/hypre_test/hypre_test.cpp
@@ -207,6 +209,7 @@ foreach(_test_source IN LISTS TEST_CPP_SOURCES)
         PRIVATE
             "TEST_SOURCE_DIR=\"${_test_dir}\""
             "TEST_SCRIPTS_DIR=\"${CMAKE_SOURCE_DIR}/scripts\""
+            "TEST_PROJECT_DIR=\"${CMAKE_SOURCE_DIR}\""
     )
 
     target_link_libraries(${_test_name}
