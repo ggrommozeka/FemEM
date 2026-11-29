@@ -200,11 +200,18 @@ TEST(Sparam, RectangularWaveguide_TE10)
     for (auto *v : initial_space2) delete v;
 
     // ── Propagation parameters ──────────────────────────────────────────────
-    double beta = std::sqrt(k0 * k0 - kc2_ana);
+    // Outgoing sheet γ = jβ (or +α below cutoff). A real beta would bind
+    // to complex(β, 0) and assemble the wrong Robin coefficient.
+    const std::complex<double> gamma = TE10_gamma(k0, kc2_ana);
+    const double beta = gamma.imag();
+
+    AlignPortModePhase(x_port1_r, x_port1_i, pmesh_port1);
+    AlignPortModePhase(x_port2_r, x_port2_i, pmesh_port2);
 
     if (rank == 0)
     {
-        std::cout << "beta = " << beta << " rad/m" << std::endl;
+        std::cout << "gamma = " << gamma.real() << " + j" << gamma.imag()
+                  << "  beta = " << beta << " rad/m" << std::endl;
     }
 
     // ── Transfer mode fields to 3D mesh ─────────────────────────────────────
@@ -242,7 +249,7 @@ TEST(Sparam, RectangularWaveguide_TE10)
     {
         // Build system with ABC only on non-driving port
         ParSesquilinearForm par_a(fespace, ComplexOperator::HERMITIAN);
-        Build3DSystem(par_a, *fespace, k0, epsilonr, beta, abc_attr);
+        Build3DSystem(par_a, *fespace, k0, epsilonr, gamma, abc_attr);
 
         // Essential BC: driving port (attr) + PEC walls (attr 3)
         Array<int> ess_bdr(pmesh->bdr_attributes.Max());
@@ -459,6 +466,10 @@ TEST(Sparam, RectangularWaveguide_TE10)
     EXPECT_NEAR(s22sq + s12sq, 1.0, 0.05);
     EXPECT_GT(std::abs(S12), 0.9);
     EXPECT_GT(std::abs(S21), 0.9);
+    // arg(S21) = −βL for the outgoing sheet. At 10 GHz, βL is almost
+    // 2π, so this window does not by itself separate +β from −β; the
+    // sweep checks frequencies where the two sheets differ by ~1 rad.
+    EXPECT_NEAR(phase_err, 0.0, 0.20);
     if (rank == 0)
     {
         std::cout << "|S11|²+|S21|² = " << (s11sq + s21sq) << "\n"
@@ -469,6 +480,172 @@ TEST(Sparam, RectangularWaveguide_TE10)
     delete fespace;
     delete fec;
     delete pmesh;
+
+    MFEMFinalizeSlepc();
+}
+
+/*****************************************************************************/
+
+namespace
+{
+
+struct Te10Column
+{
+    double abs_s11 = 0.0;
+    double abs_s21 = 0.0;
+    double power = 0.0;
+    double phase_err = 0.0;
+};
+
+/*! One driven column of the empty WR-90 line at 10 GHz, for h/p checks. */
+Te10Column DriveTe10(MPI_Comm comm, int order, double spacing, double freq)
+{
+    const double epsilonr = 1.0;
+    const double tanloss = 0.0;
+    const int nev = 3;
+    const int buffer = 5;
+    const double mu0 = 4.0 * M_PI * 1e-7;
+    const double epsilon0 = 8.854187817e-12;
+    const double k_scale = 2.0 * M_PI * std::sqrt(mu0 * epsilon0);
+    const double wg_a = 0.02286;
+    const double wg_b = 0.01016;
+    const double wg_L = 0.04;
+    const double kc2 = M_PI * M_PI / (wg_a * wg_a);
+    const double k0 = freq * k_scale;
+    const std::complex<double> gamma = TE10_gamma(k0, kc2);
+
+    const std::array<double, 3> size = {wg_a, wg_b, wg_L};
+    const std::array<double, 3> step = {spacing, spacing, spacing};
+    Mesh mesh = WaveguideMeshTet(size, step);
+    WaveguideBoundsMarkup(mesh);
+    ParMesh pmesh(comm, mesh);
+
+    ND_FECollection fec(order, pmesh.Dimension());
+    ParFiniteElementSpace fespace(&pmesh, &fec);
+
+    Array<int> port1_attr(1);
+    port1_attr[0] = 1;
+    Array<int> port2_attr(1);
+    port2_attr[0] = 2;
+    ParSubMesh port1 = ParSubMesh::CreateFromBoundary(pmesh, port1_attr);
+    ParSubMesh port2 = ParSubMesh::CreateFromBoundary(pmesh, port2_attr);
+    ParFiniteElementSpace fes1(&port1, &fec);
+    ParFiniteElementSpace fes2(&port2, &fec);
+
+    PortModeResult mode1;
+    PortModeResult mode2;
+    const bool ok1 = SolvePortModesCutoff
+    (
+        mode1, freq, nev, buffer, kc2, epsilonr, tanloss, wg_a, fes1, port1
+    );
+    const bool ok2 = SolvePortModesCutoff
+    (
+        mode2, freq, nev, buffer, kc2, epsilonr, tanloss, wg_a, fes2, port2
+    );
+    EXPECT_TRUE(ok1);
+    EXPECT_TRUE(ok2);
+    if (!ok1 || !ok2)
+    {
+        return {};
+    }
+
+    AlignPortModePhase(*mode1.e_r, *mode1.e_i, port1);
+    AlignPortModePhase(*mode2.e_r, *mode2.e_i, port2);
+
+    ParGridFunction inc_r(&fespace);
+    ParGridFunction inc_i(&fespace);
+    inc_r = 0.0;
+    inc_i = 0.0;
+    ParSubMesh::Transfer(*mode1.e_r, inc_r);
+    ParSubMesh::Transfer(*mode1.e_i, inc_i);
+
+    DriveResult drive;
+    SolveDriven3D
+    (
+        drive, fespace, pmesh, k0, epsilonr, gamma, 1, 2, inc_r, inc_i
+    );
+
+    ParGridFunction trace1_r(&fes1);
+    ParGridFunction trace1_i(&fes1);
+    ParGridFunction trace2_r(&fes2);
+    ParGridFunction trace2_i(&fes2);
+    trace1_r = 0.0;
+    trace1_i = 0.0;
+    trace2_r = 0.0;
+    trace2_i = 0.0;
+    ParSubMesh::Transfer(*drive.e_r, trace1_r);
+    ParSubMesh::Transfer(*drive.e_i, trace1_i);
+    ParSubMesh::Transfer(*drive.e_r, trace2_r);
+    ParSubMesh::Transfer(*drive.e_i, trace2_i);
+
+    const std::complex<double> amp1 = ProjectOnPortMode
+    (
+        trace1_r, trace1_i, *mode1.e_r, *mode1.e_i, fes1, port1
+    );
+    const std::complex<double> amp2 = ProjectOnPortMode
+    (
+        trace2_r, trace2_i, *mode2.e_r, *mode2.e_i, fes2, port2
+    );
+    const std::complex<double> s11 = amp1 - 1.0;
+    const std::complex<double> s21 = amp2;
+
+    Te10Column column;
+    column.abs_s11 = std::abs(s11);
+    column.abs_s21 = std::abs(s21);
+    column.power = std::norm(s11) + std::norm(s21);
+    column.phase_err = std::remainder(std::arg(s21) + gamma.imag() * wg_L, 2.0 * M_PI);
+    return column;
+}
+
+} // namespace
+
+/*****************************************************************************/
+
+/*! h and p refinement of |S21| at 10 GHz. Separates a formulation error,
+ *  which stays O(1) under refinement, from discretization error.
+ */
+TEST(Sparam, RectangularWaveguide_TE10_Convergence)
+{
+    MFEMInitializeSlepc();
+
+    MPI_Comm comm = MPI_COMM_WORLD;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+
+    const int orders[] = {1, 1, 2};
+    const double spacings[] = {0.004, 0.002, 0.004};
+    const char *names[] = {"p1_h4mm", "p1_h2mm", "p2_h4mm"};
+    Te10Column samples[3];
+
+    for (int i = 0; i < 3; i++)
+    {
+        samples[i] = DriveTe10(comm, orders[i], spacings[i], 10e9);
+        if (rank == 0)
+        {
+            std::cout << names[i]
+                      << "  |S11|=" << samples[i].abs_s11
+                      << "  |S21|=" << samples[i].abs_s21
+                      << "  P=" << samples[i].power
+                      << "  phase_err=" << samples[i].phase_err
+                      << std::endl;
+        }
+        EXPECT_LE(samples[i].power, 1.0 + 0.02) << names[i];
+        EXPECT_NEAR(samples[i].abs_s21, 1.0, 0.01) << names[i];
+        EXPECT_NEAR(samples[i].phase_err, 0.0, 0.15) << names[i];
+    }
+
+    const double err_h4 = std::abs(samples[0].abs_s21 - 1.0);
+    const double err_h2 = std::abs(samples[1].abs_s21 - 1.0);
+    // Order-1 halving of h must not increase | |S21|-1 |. On this line the
+    // 4 mm mesh is already within 1e-3, so the check is "not worse".
+    EXPECT_LE(err_h2, err_h4 + 1e-4);
+
+    // Production mesh: same window as RectangularWaveguide_TE10.
+    EXPECT_LT(samples[1].abs_s11, 0.05);
+    EXPECT_GT(samples[1].abs_s21, 0.95);
+    EXPECT_LT(samples[1].abs_s21, 1.05);
+    EXPECT_NEAR(samples[1].power, 1.0, 0.05);
+    EXPECT_NEAR(samples[1].phase_err, 0.0, 0.20);
 
     MFEMFinalizeSlepc();
 }

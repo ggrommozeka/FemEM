@@ -35,7 +35,7 @@ $$
 \int_\Omega \frac{1}{\mu_r} (\nabla \times \mathbf{v}) \cdot
 (\nabla \times \mathbf{E}) \, d\Omega
 - k_0^2 \varepsilon_r \int_\Omega \mathbf{v} \cdot \mathbf{E} \, d\Omega
-= \oint_{\partial\Omega} \mathbf{v} \cdot
+= -\oint_{\partial\Omega} \mathbf{v} \cdot
 (\mathbf{n} \times \nabla \times \mathbf{E}) \, dS.
 $$
 
@@ -123,7 +123,7 @@ $$
 $$
 \mathbf{n} \times \nabla \times \mathbf{E}
 = \hat{z} \times (-j\beta \hat{z} \times \mathbf{E})
-= -j\beta \, (\mathbf{n} \times \mathbf{E}) \times \mathbf{n}
+= j\beta \, (\mathbf{n} \times \mathbf{E}) \times \mathbf{n}
 = \gamma \, (\mathbf{n} \times \mathbf{E}) \times \mathbf{n}.
 $$
 
@@ -146,11 +146,16 @@ $$
 \gamma \int_{\Gamma_{\text{ABC}}} \mathbf{v} \cdot \mathbf{E} \, dS.
 $$
 
-For $\gamma = j\beta$ (propagating), this contributes to the imaginary part:
+Green's identity puts a minus in front of that boundary integral, so the
+sesquilinear form (moved entirely to the left-hand side) contains $+\gamma$
+times the boundary mass. For $\gamma = j\beta$ the imaginary block is
 
 $$
 A_i = \beta \int_{\Gamma_{\text{ABC}}} \mathbf{v} \cdot \mathbf{E} \, dS.
 $$
+
+The opposite sign is the incoming sheet $e^{+j\beta z}$ (or $e^{+\alpha z}$
+below cutoff). `|S|` is then not passive.
 
 **Note on generality.** OpenParEM uses a more general 2D ABC~\footnote{
 $\iint \hat{n} \times (\mu_r^{-1} \nabla \times \bar{E}) \cdot \bar{T} \, dS
@@ -161,8 +166,9 @@ $1/\gamma$). For single-mode TE$_{10}$ operation with evanescent modes fully
 decayed, the simple mass-type ABC is sufficient. At 10 GHz, $|S_{11}| = 0$ and
 $|S_{21}| = 0.999978$ confirm this.
 
-Below cutoff ($k_0 < k_c$), $\beta = 0$ disables the ABC (natural BC); the
-evanescent field decays before reaching the port.
+Below cutoff ($k_0 < k_c$), $\gamma = +\alpha$ (real). Setting $\beta = 0$
+would drop the ABC and leave a driven cavity; the outgoing sheet is the
+decaying exponential $e^{-\alpha z}$, not the growing one.
 
 ---
 

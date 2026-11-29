@@ -471,6 +471,11 @@ void RunPartFilledSweep(const SweepConfig &cfg)
 			ASSERT_TRUE(ok) << "no Mode 1 at f=" << freq
 			                << " on port " << port_attr;
 
+			if (homogeneous_air)
+			{
+				AlignPortModePhase(*pm.e_r, *pm.e_i, port_mesh);
+			}
+
 			SavePortModeResult
 			(
 				eigen_dir + "/" + ftag + "/port" +
@@ -585,6 +590,41 @@ void RunPartFilledSweep(const SweepConfig &cfg)
 			          << "  row1=" << row1_power
 			          << "  row2=" << row2_power
 			          << "  ||S21|-|S12||=" << recip_mag << "\n";
+		}
+
+		if (homogeneous_air && !propagating)
+		{
+			const double decay = std::exp(-gamma_port[0].real() * wg_L);
+			EXPECT_NEAR(std::abs(S21), decay, 0.03)
+				<< "evanescent |S21| at " << freq / 1e9 << " GHz"
+				<< " e^{-alpha L}=" << decay;
+			EXPECT_NEAR(std::abs(S12), decay, 0.03)
+				<< "evanescent |S12| at " << freq / 1e9 << " GHz";
+			EXPECT_LE(column1_power, 1.0 + 0.05)
+				<< "passivity below cutoff at " << freq / 1e9 << " GHz";
+			EXPECT_LE(column2_power, 1.0 + 0.05)
+				<< "passivity below cutoff at " << freq / 1e9 << " GHz";
+		}
+
+		if (homogeneous_air && propagating)
+		{
+			const double phase_err = std::remainder
+			(
+				std::arg(S21) + gamma_port[0].imag() * wg_L, 2.0 * M_PI
+			);
+			const double sheet = std::abs
+			(
+				std::remainder(2.0 * gamma_port[0].imag() * wg_L, 2.0 * M_PI)
+			);
+			if (sheet > 1.0)
+			{
+				EXPECT_NEAR(phase_err, 0.0, 0.15)
+					<< "arg(S21)+beta*L at " << freq / 1e9 << " GHz";
+			}
+			if (rank == 0)
+			{
+				std::cout << "  phase_err=" << phase_err << "\n";
+			}
 		}
 
 		if (propagating)
