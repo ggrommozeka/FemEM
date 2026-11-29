@@ -170,7 +170,8 @@ set(CMAKE_BUILD_RPATH
 # Tests: each test is a separate executable, built from its own .cpp
 # file in its own folder. Test folders are grouped by the type of the
 # simulated structure: RectangularWaveguide, CoaxialWaveguide,
-# TEMWaveguide, Microstrip, Coplanar (the last four are empty placeholders).
+# TEMWaveguide, Microstrip and Coplanar. CoaxialWaveguide and
+# TEMWaveguide are still empty placeholders.
 # Result files (CSV, plots, VTK collections) are written by the tests
 # into the folder where the test source lives (TEST_SOURCE_DIR).
 # Tests are run directly, e.g. ./<test_name>, without mpirun
@@ -182,7 +183,8 @@ set(TEST_CPP_SOURCES
     src/test/RectangularWaveguide/part_filled_waveguide_sparam/part_filled_waveguide_sparam.cpp
     src/test/RectangularWaveguide/rectangular_waveguide_te10/rectangular_waveguide_te10.cpp
     src/test/RectangularWaveguide/rectangular_waveguide_te10_sweep/rectangular_waveguide_te10_sweep.cpp
-    src/test/Microstrip/coupled_microstrip_modes/coupled_microstrip_modes.cpp
+    src/test/Microstrip/microstrip_characteristic_impedance/microstrip_characteristic_impedance.cpp
+    src/test/Coplanar/cpw_characteristic_impedance/cpw_characteristic_impedance.cpp
     src/test/slau/solve_3x3_system/solve_3x3_system.cpp
     src/test/slau/eigen_test/eigen_test.cpp
     src/test/slau/hypre_test/hypre_test.cpp
