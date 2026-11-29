@@ -453,12 +453,10 @@ TEST(Sparam, RectangularWaveguide_TE10)
     EXPECT_LT(S22_mag, 0.05);
     EXPECT_GT(S21_mag, 0.95);
     EXPECT_GT(S12_mag, 0.95);
-    // A 2 mm tet mesh transmits about 6 percent above unity. The window
-    // accepts that overshoot; reflection stays below 5 percent.
-    EXPECT_LT(S21_mag, 1.08);
-    EXPECT_LT(S12_mag, 1.08);
-    EXPECT_NEAR(s11sq + s21sq, 1.0, 0.15);
-    EXPECT_NEAR(s22sq + s12sq, 1.0, 0.15);
+    EXPECT_LT(S21_mag, 1.05);
+    EXPECT_LT(S12_mag, 1.05);
+    EXPECT_NEAR(s11sq + s21sq, 1.0, 0.05);
+    EXPECT_NEAR(s22sq + s12sq, 1.0, 0.05);
     EXPECT_GT(std::abs(S12), 0.9);
     EXPECT_GT(std::abs(S21), 0.9);
     if (rank == 0)
