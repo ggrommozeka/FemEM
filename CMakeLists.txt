@@ -227,6 +227,13 @@ foreach(_test_source IN LISTS TEST_CPP_SOURCES)
     install(TARGETS ${_test_name} DESTINATION bin)
 endforeach()
 
+# The air-filled part-filled sweep compares |S| with the CSV written by
+# the TE10 sweep. CTest lists part_filled first, so depend on the sweep
+# or the comparison reads a missing or stale file and is skipped.
+set_tests_properties(part_filled_waveguide_sparam PROPERTIES
+    DEPENDS rectangular_waveguide_te10_sweep
+)
+
 foreach(_libdir IN LISTS INSTALL_LIB_DIRS)
     if(EXISTS ${_libdir})
         install(CODE "

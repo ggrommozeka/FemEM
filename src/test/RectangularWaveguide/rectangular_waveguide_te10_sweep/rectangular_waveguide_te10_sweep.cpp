@@ -8,7 +8,9 @@
 
 #include "../Auxiliary.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstdlib>
 #include <fstream>
@@ -21,6 +23,37 @@
 #include <slepc.h>
 
 using namespace mfem;
+
+/*****************************************************************************/
+
+TEST(Sparam, TE10GammaOutgoingBranch)
+{
+    const double width = 0.02286;
+    const double kc2 = M_PI * M_PI / (width * width);
+    const double c0 = 299792458.0;
+    auto k0_of = [&](double freq)
+    {
+        return 2.0 * M_PI * freq / c0;
+    };
+
+    const auto above = TE10_gamma(k0_of(10e9), kc2);
+    EXPECT_NEAR(above.real(), 0.0, 1e-12);
+    EXPECT_GT(above.imag(), 0.0);
+
+    const auto below = TE10_gamma(k0_of(4e9), kc2);
+    EXPECT_GT(below.real(), 0.0);
+    EXPECT_NEAR(below.imag(), 0.0, 1e-12);
+
+    // k0^2 constructed as an exact square so the cutoff branch is 0,
+    // not a rounding leftover of sqrt(kc^2).
+    const auto at_cutoff = TE10_gamma(100.0, 100.0 * 100.0);
+    EXPECT_EQ(at_cutoff, std::complex<double>(0.0, 0.0));
+
+    // The two sheets are negatives of each other. The outgoing one is
+    // the non-negative real part and the non-negative imaginary part.
+    EXPECT_GT(above.imag(), 100.0);
+    EXPECT_GT(below.real(), 50.0);
+}
 
 /*****************************************************************************/
 
@@ -186,6 +219,8 @@ TEST(Sparam, RectangularWaveguide_TE10_Sweep)
     ParGridFunction mode2_i_3d(fespace);
     mode1_r_3d = 0.0; mode1_i_3d = 0.0;
     mode2_r_3d = 0.0; mode2_i_3d = 0.0;
+    AlignPortModePhase(x_port1_r, x_port1_i, pmesh_port1);
+    AlignPortModePhase(x_port2_r, x_port2_i, pmesh_port2);
     ParSubMesh::Transfer(x_port1_r, mode1_r_3d);
     ParSubMesh::Transfer(x_port1_i, mode1_i_3d);
     ParSubMesh::Transfer(x_port2_r, mode2_r_3d);
@@ -203,11 +238,18 @@ TEST(Sparam, RectangularWaveguide_TE10_Sweep)
         << "S21_real,S21_imag,"
         << "S22_real,S22_imag\n";
 
+    double max_abs_s = 0.0;
+    double max_power = 0.0;
+    double max_phase_err = 0.0;
+
     for (double freq : freqs)
     {
         double k0 = freq * K0;
-        double beta = (k0 * k0 > kc2_num)
-            ? std::sqrt(k0 * k0 - kc2_num) : 0.0;
+        // Analytic outgoing γ. Do not pass a real β: it becomes
+        // complex(β, 0), and 0 below cutoff turns the ABC off.
+        const std::complex<double> gamma = TE10_gamma(k0, kc2_ana);
+        const double beta = gamma.imag();
+        const double alpha = gamma.real();
 
         // ── Solve total-field for both drive ports ──────────────────────────
         auto solve_drive =
@@ -219,7 +261,7 @@ TEST(Sparam, RectangularWaveguide_TE10_Sweep)
                 std::complex<double> &S_other)
         {
             ParSesquilinearForm par_a(fespace, ComplexOperator::HERMITIAN);
-            Build3DSystem(par_a, *fespace, k0, epsilonr, beta, abc_attr);
+            Build3DSystem(par_a, *fespace, k0, epsilonr, gamma, abc_attr);
 
             Array<int> ess_bdr(pmesh->bdr_attributes.Max());
             ess_bdr = 0;
@@ -338,6 +380,86 @@ TEST(Sparam, RectangularWaveguide_TE10_Sweep)
             << S12.real() << "," << S12.imag() << ","
             << S21.real() << "," << S21.imag() << ","
             << S22.real() << "," << S22.imag() << "\n";
+
+        const double col1 = std::norm(S11) + std::norm(S21);
+        const double col2 = std::norm(S22) + std::norm(S12);
+        const double abs_s21 = std::abs(S21);
+        const double abs_s12 = std::abs(S12);
+        max_abs_s = std::max(max_abs_s, std::max(abs_s21, std::abs(S11)));
+        max_abs_s = std::max(max_abs_s, std::max(abs_s12, std::abs(S22)));
+        max_power = std::max(max_power, std::max(col1, col2));
+
+        // Lossless matched line: columns stay inside the unit disk.
+        // The original single-frequency window is 0.05; keep that ceiling.
+        EXPECT_LE(col1, 1.0 + 0.05)
+            << "passivity |S11|^2+|S21|^2 at " << freq / 1e9 << " GHz";
+        EXPECT_LE(col2, 1.0 + 0.05)
+            << "passivity |S22|^2+|S12|^2 at " << freq / 1e9 << " GHz";
+
+        double phase_err = 0.0;
+        if (beta > 0.0)
+        {
+            phase_err = std::remainder(std::arg(S21) + beta * wg_L, 2.0 * M_PI);
+            max_phase_err = std::max(max_phase_err, std::abs(phase_err));
+
+            // Comfortably above cutoff the 2 mm mesh resolves TE10.
+            // Near cutoff, dispersion is reported but not given a new
+            // tighter window than the single-frequency power check.
+            if (freq >= 8.0e9)
+            {
+                EXPECT_NEAR(col1, 1.0, 0.05)
+                    << "energy balance at " << freq / 1e9 << " GHz";
+                EXPECT_NEAR(col2, 1.0, 0.05)
+                    << "energy balance at " << freq / 1e9 << " GHz";
+                EXPECT_LT(abs_s21, 1.05)
+                    << "|S21| at " << freq / 1e9 << " GHz";
+                EXPECT_GT(abs_s21, 0.95)
+                    << "|S21| at " << freq / 1e9 << " GHz";
+            }
+
+            // +β and −β differ by 2βL. At 10 GHz that is only ~0.09 rad
+            // because βL ≈ 2π; elsewhere it is about a radian or more.
+            const double sheet = std::abs
+            (
+                std::remainder(2.0 * beta * wg_L, 2.0 * M_PI)
+            );
+            if (sheet > 1.0)
+            {
+                EXPECT_NEAR(phase_err, 0.0, 0.15)
+                    << "arg(S21)+beta*L at " << freq / 1e9
+                    << " GHz, wrong-sheet separation " << sheet;
+            }
+        }
+        else
+        {
+            const double decay = std::exp(-alpha * wg_L);
+            phase_err = std::arg(S21);
+            EXPECT_NEAR(abs_s21, decay, 0.03)
+                << "evanescent |S21| at " << freq / 1e9 << " GHz"
+                << " (e^{-alpha L}=" << decay << ")";
+            EXPECT_NEAR(abs_s12, decay, 0.03)
+                << "evanescent |S12| at " << freq / 1e9 << " GHz";
+            EXPECT_LT(std::abs(S11), 0.15)
+                << "evanescent |S11| at " << freq / 1e9 << " GHz";
+        }
+
+        if (rank == 0)
+        {
+            std::cout << "f=" << freq / 1e9 << " GHz"
+                      << "  alpha=" << alpha
+                      << "  beta=" << beta
+                      << "  |S11|=" << std::abs(S11)
+                      << "  |S21|=" << abs_s21
+                      << "  P=" << col1
+                      << "  phase_err=" << phase_err << "\n";
+        }
+    }
+
+    if (rank == 0)
+    {
+        std::cout << "sweep max |S|=" << max_abs_s
+                  << "  max power=" << max_power
+                  << "  max |phase_err|=" << max_phase_err << std::endl;
     }
 
     csv.close();

@@ -1577,10 +1577,19 @@ inline void PatternAnalysisMixed
  *  Total-field formulation: solves for E_total with ABC only at the
  *  NON-DRIVING port. The driving port uses essential BC (E_total = E_inc).
  *
- *  Assembles the sesquilinear form:
- *    Re: CurlCurl(1/μᵣ) − k₀²·VectorFEMass(εᵣ) (volume only)
- *    Im: β·Mass_boundary on ABC_PORT only
- *        (OpenParEM-style: ABC absorbs outgoing total field)
+ *  Volume terms: CurlCurl(1/μᵣ) − k₀²·VectorFEMass(εᵣ).
+ *
+ *  Outgoing ABC, n × curl E = γ E_t, with γ = α + jβ the propagation
+ *  constant of a wave e^{−γ s} along the outward normal (TE10_gamma).
+ *  Green's identity
+ *    ∫ (curl v)·(curl E) − k² ∫ v·E = −∫ v·(n × curl E)
+ *  therefore adds +γ times the boundary mass (real part α, imaginary
+ *  part β). A minus here is the incoming/growing sheet: |S| leaves the
+ *  unit disk and, below cutoff, the evanescent field blows up.
+ *
+ *  A real `double` must not be passed as γ. It converts to complex(β, 0),
+ *  which is neither jβ nor α. The scalar overload that would accept it
+ *  is deleted.
  *
  *  PEC walls and driving port have essential BC via FormLinearSystem.
  *
@@ -1588,9 +1597,10 @@ inline void PatternAnalysisMixed
  *  \param fespace         3D finite element space
  *  \param k0              Free-space wavenumber
  *  \param epsilonr        Relative permittivity coefficient (piecewise)
- *  \param gamma           Complex propagation constant alpha + i beta
+ *  \param gamma           Outgoing propagation constant α + jβ
  *  \param abc_attr        Boundary attribute of the ABC port (non-driving)
- *  \param waveguide_abc   if true, OpenParEM (1/γ)(curlcurl − k₀²ε) ABC
+ *  \param waveguide_abc   if true, OpenParEM (1/γ)(curlcurl − k₀²ε) ABC,
+ *                         which reduces to +γ on a single TE mode
  */
 inline void Build3DSystem
 (
@@ -1649,8 +1659,10 @@ inline void Build3DSystem
         }
         else
         {
-            mfem::ConstantCoefficient abc_real(-gamma.real());
-            mfem::ConstantCoefficient abc_imag(-gamma.imag());
+            // +γ on the boundary mass: α on the real block, β on the
+            // imaginary block. Negating γ selects the incoming sheet.
+            mfem::ConstantCoefficient abc_real(gamma.real());
+            mfem::ConstantCoefficient abc_imag(gamma.imag());
             a.AddBoundaryIntegrator
             (
                 new mfem::VectorFEMassIntegrator(abc_real),
@@ -1696,6 +1708,26 @@ inline void Build3DSystem
     mfem::ConstantCoefficient epsr(epsilonr);
     Build3DSystem(a, fespace, k0, epsr, gamma, abc_attr, waveguide_abc);
 }
+
+/*****************************************************************************/
+
+/*! \brief Reject a real number where an outgoing γ is required.
+ *
+ *  std::complex<double> converts a double to (value, 0). The driven
+ *  solver would then assemble a real Robin term −β or +β instead of
+ *  jβ, and a caller that substitutes 0 below cutoff would drop the
+ *  evanescent ABC entirely. Pass TE10_gamma or an explicit complex γ.
+ */
+inline void Build3DSystem
+(
+    mfem::ParSesquilinearForm &,
+    mfem::ParFiniteElementSpace &,
+    double,
+    double,
+    double,
+    int,
+    bool = false
+) = delete;
 
 /*****************************************************************************/
 
@@ -2069,9 +2101,120 @@ inline std::complex<double> TE10_gamma(double k0, double kc2)
     double val = k0 * k0 - kc2;
     if (val >= 0.0)
     {
+        // Outgoing propagating sheet: γ = +jβ, wave e^{-jβz}.
         return std::complex<double>(0.0, std::sqrt(val));
     }
+    // Outgoing evanescent sheet: γ = +α, decay e^{-αz}. Not −α.
     return std::complex<double>(std::sqrt(-val), 0.0);
+}
+
+/*****************************************************************************/
+
+/*! \brief Rotate a port mode so its dominant field moment is real and positive.
+ *
+ *  SLEPc may flip the sign of a real eigenvector or park it in the
+ *  imaginary block, and it normalises the DOF vector rather than the
+ *  port L2 norm. arg(S21) equals −βL only when both ports share the
+ *  TE10 sign, and |S21| equals 1 only when both ports share the L2
+ *  norm. The strongest Cartesian moment (Ey for TE10) is made real
+ *  and positive, then the mode is scaled to unit ∫|E|² dS.
+ */
+inline void AlignPortModePhase
+(
+    mfem::ParGridFunction &mode_r,
+    mfem::ParGridFunction &mode_i,
+    mfem::ParMesh &port
+)
+{
+    auto &fes = *mode_r.ParFESpace();
+    double moment_re[3] = {0.0, 0.0, 0.0};
+    double moment_im[3] = {0.0, 0.0, 0.0};
+    double norm2 = 0.0;
+
+    for (int e = 0; e < port.GetNE(); e++)
+    {
+        mfem::ElementTransformation *tr = port.GetElementTransformation(e);
+        const mfem::FiniteElement &fe = *fes.GetFE(e);
+        int int_order = 2 * fe.GetOrder() + 2;
+        const mfem::IntegrationRule &ir =
+            mfem::IntRules.Get(tr->GetGeometryType(), int_order);
+
+        for (int q = 0; q < ir.GetNPoints(); q++)
+        {
+            const mfem::IntegrationPoint &ip = ir.IntPoint(q);
+            tr->SetIntPoint(&ip);
+
+            mfem::Vector vr, vi;
+            mode_r.GetVectorValue(e, ip, vr);
+            mode_i.GetVectorValue(e, ip, vi);
+
+            double w = ip.weight * tr->Weight();
+            int vdim = vr.Size();
+            if (vdim > 3)
+            {
+                vdim = 3;
+            }
+            double point_norm2 = 0.0;
+            for (int d = 0; d < vdim; d++)
+            {
+                moment_re[d] += w * vr[d];
+                moment_im[d] += w * vi[d];
+                point_norm2 += vr[d] * vr[d] + vi[d] * vi[d];
+            }
+            norm2 += w * point_norm2;
+        }
+    }
+
+    MPI_Allreduce
+    (
+        MPI_IN_PLACE, moment_re, 3, MPI_DOUBLE, MPI_SUM, port.GetComm()
+    );
+    MPI_Allreduce
+    (
+        MPI_IN_PLACE, moment_im, 3, MPI_DOUBLE, MPI_SUM, port.GetComm()
+    );
+    MPI_Allreduce
+    (
+        MPI_IN_PLACE, &norm2, 1, MPI_DOUBLE, MPI_SUM, port.GetComm()
+    );
+
+    int best = 0;
+    double best_mag = -1.0;
+    for (int d = 0; d < 3; d++)
+    {
+        double mag = std::hypot(moment_re[d], moment_im[d]);
+        if (mag > best_mag)
+        {
+            best_mag = mag;
+            best = d;
+        }
+    }
+    if (!(best_mag > 0.0))
+    {
+        return;
+    }
+
+    std::complex<double> moment(moment_re[best], moment_im[best]);
+    // Unit-modulus rotation (TE10 sign) and a common L2 norm. SLEPc's
+    // vector 2-norm is not the port power: higher-order edge orientations
+    // then make |S21| leave 1 even though the phase −βL is correct.
+    std::complex<double> scale = std::conj(moment) / best_mag;
+    if (norm2 > 0.0)
+    {
+        scale /= std::sqrt(norm2);
+    }
+    double cr = scale.real();
+    double ci = scale.imag();
+
+    int n = mode_r.Size();
+    mfem::Vector rotated_r(n), rotated_i(n);
+    for (int i = 0; i < n; i++)
+    {
+        rotated_r(i) = cr * mode_r(i) - ci * mode_i(i);
+        rotated_i(i) = cr * mode_i(i) + ci * mode_r(i);
+    }
+    mode_r = rotated_r;
+    mode_i = rotated_i;
 }
 
 /*****************************************************************************/
