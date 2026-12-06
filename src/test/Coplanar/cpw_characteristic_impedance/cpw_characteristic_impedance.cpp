@@ -331,7 +331,7 @@ TEST(Coplanar, CharacteristicImpedance)
 	permittivity(planar::MATERIAL_AIR - 1) = 1.0;
 	auto epsilon = PWConstCoefficient(permittivity);
 	const double beta_guess =
-		FreeSpaceK0(FREQUENCY) * std::sqrt(reference.eps_eff);
+		femem::constants::Wavenumber(FREQUENCY) * std::sqrt(reference.eps_eff);
 	const auto result = planar::AnalyzeQuasiTem
 	(
 		mesh, epsilon, FREQUENCY, beta_guess, ORDER, 1, 5,

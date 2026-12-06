@@ -9,8 +9,15 @@
 
 #include "../Auxiliary.hpp"
 
+#include "femem/discretization/Discretization.hpp"
+#include "femem/formulation/impl/PortCutoffFormulation.hpp"
+#include "femem/model/impl/AttributeModel.hpp"
+#include "femem/post/Auxiliary.hpp"
+#include "femem/solver/impl/PortSolver.hpp"
+
 #include <array>
 #include <complex>
+#include <string>
 
 #include <cstdlib>
 #include <fstream>
@@ -30,8 +37,6 @@ using namespace mfem;
 */
 TEST(Eigen, ComplexEigenValues_WR90_Lossless)
 {
-    MFEMInitializeSlepc();
-
     MPI_Comm comm = MPI_COMM_WORLD;
     int rank;
     MPI_Comm_rank(comm, &rank);
@@ -42,10 +47,6 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
 
     double MU0 = 4.0 * M_PI * 1e-7;
     double EPSILON0 = 8.854187817e-12;
-    double K0 = 2.0 * M_PI * sqrt(MU0 * EPSILON0);
-    double epsilonr = 1.0;
-    double tanloss = 0.0;
-
     std::array<double, 3> waveguide_size =
         {0.02286, 0.01016, 0.04};
     std::array<double, 3> waveguide_step =
@@ -55,11 +56,6 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
     WaveguideBoundsMarkup(mesh);
     ParMesh *pmesh = new ParMesh(comm, mesh);
 
-    FiniteElementCollection *fec =
-        new ND_FECollection(order, pmesh->Dimension());
-    ParFiniteElementSpace *fespace =
-        new ParFiniteElementSpace(pmesh, fec);
-
     Array<int> port1;
     port1.SetSize(1);
     port1[0] = 1;
@@ -67,9 +63,21 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
     ParSubMesh pmesh_port1 =
         ParSubMesh::CreateFromBoundary(*pmesh, port1);
 
-    ParFiniteElementSpace fespace_port1(
-        &pmesh_port1, fec);
-
+    auto model = femem::model::AttributeModel(pmesh_port1);
+    for (int index = 0; index < pmesh_port1.attributes.Size(); ++index)
+    {
+        const int attribute = pmesh_port1.attributes[index];
+        model.SetMaterial(
+            attribute, "fill" + std::to_string(attribute), 1.0);
+    }
+    for (int index = 0; index < pmesh_port1.bdr_attributes.Size(); ++index)
+    {
+        const int attribute = pmesh_port1.bdr_attributes[index];
+        model.SetBoundary(
+            attribute,
+            "wall" + std::to_string(attribute),
+            femem::model::BoundaryKind::pec);
+    }
     double a = 0.02286;
     double b = 0.01016;
     double z_port = -0.02;
@@ -92,6 +100,30 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
     double kc2_threshold =
         analytical_kc2[0].second * 0.01;
 
+    auto voltage = femem::model::IntegrationPath{};
+    voltage.name = "te10";
+    voltage.path.points = {
+        {0.0, -b / 2.0, z_port},
+        {0.0, b / 2.0, z_port}
+    };
+    model.AddPath(std::move(voltage));
+
+    auto space = femem::discretization::Discretization(
+        pmesh_port1, order, femem::discretization::SpaceKind::nedelec);
+    auto request = femem::solver::EigenRequest{};
+    request.modes = nev;
+    request.buffer = buffer;
+    request.smallest_real = false;
+    request.target = kc2_target;
+    auto solver = femem::solver::PortSolver(
+        model,
+        space,
+        std::make_unique<femem::formulation::PortCutoffFormulation>(model, space),
+        std::make_unique<femem::solver::SlepcShiftInvert>(),
+        femem::solver::DefaultPortPostprocessors(
+            model, space, femem::result::NormalizationKind::field_l2),
+        request);
+
     std::vector<double> freqs =
         LinspaceFreqs(6e9, 15e9, 0.25e9);
 
@@ -106,24 +138,16 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
         << "Zpv_real,Zpv_imag,"
         << "Zpv_ana\n";
 
-    std::vector<std::complex<double>> eigenvalues;
-    std::vector<PetscParVector*> initial_space;
-
     double max_kc2_err = 0.0;
     double max_Zpv_err = 0.0;
     double max_ImZpv = 0.0;
+    int missing = 0;
+    int te10_index = -1;
 
     for (double freq : freqs)
     {
-        double k0 = freq * K0;
-
-        PatternAnalysisAll(
-            eigenvalues, nev, buffer, kc2_target,
-            freq, epsilonr, tanloss, a,
-            initial_space, fespace_port1, pmesh_port1);
-
-        std::complex<double> eps(
-            epsilonr, -epsilonr * tanloss);
+        solver.Solve(femem::model::Frequency{freq});
+        const auto &spectrum = solver.Spectrum();
 
         for (int m = 0;
              m < (int)analytical_kc2.size(); m++)
@@ -132,10 +156,9 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
 
             int best_idx = -1;
             double best_dist = 1e30;
-            for (int n = 0;
-                 n < (int)eigenvalues.size(); n++)
+            for (int n = 0; n < (int)spectrum.modes.size(); n++)
             {
-                double re = eigenvalues[n].real();
+                double re = spectrum.modes[n].kc2;
                 if (std::abs(re) < kc2_threshold)
                 {
                     continue;
@@ -151,49 +174,38 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
             if (best_idx < 0
                 || best_dist > kc2_ana * 0.1)
             {
+                ++missing;
                 continue;
             }
 
-            double kc2_num =
-                eigenvalues[best_idx].real();
-
-            PetscParVector *ev =
-                initial_space[best_idx];
-            Vec petsc_vec = static_cast<Vec>(*ev);
-            PetscScalar *array;
-            VecGetArray(petsc_vec, &array);
-
-            int N = fespace_port1.GetTrueVSize();
-            Vector true_r(N), true_i(N);
-            for (int j = 0; j < N; j++)
+            const auto &mode = spectrum.modes[best_idx];
+            double kc2_num = mode.kc2;
+            if (m == 0)
             {
-                true_r[j] = array[j];
-                true_i[j] = array[N + j];
+                if (te10_index < 0)
+                {
+                    te10_index = mode.index;
+                }
+                EXPECT_EQ(mode.index, te10_index);
+                EXPECT_EQ(mode.kind, femem::model::ModeKind::te);
             }
-            VecRestoreArray(petsc_vec, &array);
 
-            ParGridFunction gf_r(&fespace_port1);
-            ParGridFunction gf_i(&fespace_port1);
-            gf_r = 0.0;
-            gf_i = 0.0;
-            gf_r.SetFromTrueDofs(true_r);
-            gf_i.SetFromTrueDofs(true_i);
-
-            std::complex<double> gamma =
-                std::sqrt(eps * (kc2_num - k0 * k0));
+            std::complex<double> gamma = mode.gamma;
             double alpha = gamma.real();
             double beta = gamma.imag();
-
-            std::complex<double> V, Pz;
-            ComputeVoltage(
-                V, gf_r, gf_i, a, b, z_port,
-                pmesh_port1);
-            ComputePz(
-                Pz, gf_r, gf_i, gamma, freq,
-                fespace_port1, pmesh_port1);
-
-            std::complex<double> Zpv =
-                0.5 * V * std::conj(V) / std::conj(Pz);
+            auto path = femem::model::Polyline{};
+            path.points = {
+                {0.0, -b / 2.0, z_port},
+                {0.0, b / 2.0, z_port}
+            };
+            std::complex<double> V = femem::post::IntegrateTangent(
+                mode.electric_t, path);
+            std::complex<double> Pz = mode.power;
+            std::complex<double> Zpv = mode.impedance.pv;
+            if (m == 0)
+            {
+                EXPECT_TRUE(mode.impedance.has_pv);
+            }
 
             double fc = 1.0 / (2.0 * a
                 * std::sqrt(MU0 * EPSILON0));
@@ -241,20 +253,12 @@ TEST(Eigen, ComplexEigenValues_WR90_Lossless)
 
     csv.close();
 
-    for (auto *v : initial_space)
-    {
-        delete v;
-    }
-
+    EXPECT_EQ(missing, 0);
     EXPECT_LT(max_kc2_err, 1e-5);
     EXPECT_LT(max_Zpv_err, 5e-2);
     EXPECT_LT(max_ImZpv, 1e-6);
 
-    delete fespace;
-    delete fec;
     delete pmesh;
-
-    MFEMFinalizeSlepc();
 
     std::string cmd = "python3 " TEST_SCRIPTS_DIR
         "/plot_propagation.py " + csv_path;
@@ -270,11 +274,13 @@ int main(int argc, char** argv)
 {
     MPI_Init(&argc, &argv);
     Hypre::Init();
+    MFEMInitializeSlepc();
 
     ::testing::InitGoogleTest(&argc, argv);
 
     int result = RUN_ALL_TESTS();
 
+    MFEMFinalizeSlepc();
     MPI_Finalize();
 
     return result;
