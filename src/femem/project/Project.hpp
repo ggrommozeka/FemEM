@@ -5,6 +5,7 @@
 #pragma once
 
 #include "femem/model/impl/AttributeModel.hpp"
+#include "femem/project/TerminalPaths.hpp"
 
 #include <array>
 #include <memory>
@@ -182,6 +183,9 @@ class Project
 	const std::vector<PortCheck> &PortChecks() const;
 	const std::vector<FrequencyCheck> &FrequencyChecks() const;
 	const Tm11Check &Tm11() const;
+	const std::vector<TerminalSpec> &Terminals() const;
+	const std::vector<NamedPathSpec> &PathSpecs() const;
+	const PortFrame *FrameOverride(const std::string &port) const;
 
 	private:
 
@@ -198,6 +202,9 @@ class Project
 	std::vector<PortCheck> port_checks;
 	std::vector<FrequencyCheck> frequency_checks;
 	Tm11Check tm11;
+	std::vector<TerminalSpec> terminals;
+	std::vector<NamedPathSpec> path_specs;
+	std::vector<std::pair<std::string, PortFrame>> frame_overrides;
 };
 
 /*****************************************************************************/

@@ -56,22 +56,6 @@ double MeshLength(const mfem::Mesh &mesh, double &z_min)
 	return z_max - z_min;
 }
 
-bool OnPlane(const femem::model::Polyline &line, double plane)
-{
-	if (line.points.size() < 2)
-	{
-		return false;
-	}
-	for (const auto &point : line.points)
-	{
-		if (std::abs(point[2] - plane) > 1.0e-8)
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
 double PlaneOf(const mfem::ParMesh &mesh)
 {
 	double z = 0.0;
@@ -164,7 +148,6 @@ PortSlot MakePort(Project &project, mfem::ParMesh &volume, int attribute, const 
 		slot.submesh->SetBdrAttribute(boundary, found->second);
 	}
 	slot.submesh->SetAttributes();
-	const double plane = PlaneOf(*slot.submesh);
 	slot.model = std::make_unique<femem::model::AttributeModel>(*slot.submesh);
 	std::set<int> materials;
 	for (int element = 0; element < slot.submesh->GetNE(); ++element)
@@ -234,24 +217,19 @@ PortSlot MakePort(Project &project, mfem::ParMesh &volume, int attribute, const 
 			slot.model->AddConductor(std::move(copy));
 		}
 	}
-	for (const auto &terminal : project.Model().Terminals())
+	const auto frame = FrameOf(*slot.submesh, project.FrameOverride(name));
+	std::vector<femem::model::Terminal> terminals;
+	std::vector<femem::model::IntegrationPath> paths;
+	RealizeTerminals(
+		project.Terminals(), project.PathSpecs(), project.Model(),
+		*slot.submesh, frame, terminals, paths);
+	for (auto &terminal : terminals)
 	{
-		if (!OnPlane(terminal.current_loop, plane) &&
-			!OnPlane(terminal.voltage_path, plane))
-		{
-			continue;
-		}
-		auto copy = terminal;
-		if (!OnPlane(copy.current_loop, plane)) copy.current_loop.points.clear();
-		if (!OnPlane(copy.voltage_path, plane)) copy.voltage_path.points.clear();
-		slot.model->AddTerminal(std::move(copy));
+		slot.model->AddTerminal(std::move(terminal));
 	}
-	for (const auto &path : project.Model().Paths())
+	for (auto &path : paths)
 	{
-		if (OnPlane(path.path, plane))
-		{
-			slot.model->AddPath(path);
-		}
+		slot.model->AddPath(std::move(path));
 	}
 	slot.model->Validate();
 

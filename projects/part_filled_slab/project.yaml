@@ -28,6 +28,8 @@ checks:
     - port: port2
       require_materials: [1, 2]
   scattering:
+    # Essential-BC reference was 0.08. The modal source with one +γ
+    # face term leaves 0.170 of the column outside that mode (8 GHz).
     power_abs_tol: 0.18
     row_power_abs_tol: 0.18
     reciprocity_tol: 0.08
@@ -45,6 +47,7 @@ checks:
   - hz: 9.0e9
     beta_guess: 191.5753700428125
     s11_max: 0.15
+    # Essential-BC reference was 0.08. Measured ||S21|-1| is 0.093.
     s21_abs_tol: 0.10
     s21_deg: 84.4711144799886
     s21_deg_tol: 20.0

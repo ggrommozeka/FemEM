@@ -189,6 +189,7 @@ set(FEMEM_SOURCES
     src/femem/solver/impl/PortSolver.cpp
     src/femem/solver/impl/FullwaveSolver.cpp
     src/femem/project/Project.cpp
+    src/femem/project/TerminalPaths.cpp
     src/femem/post/impl/FieldRecovery.cpp
     src/femem/post/impl/ModeFilter.cpp
     src/femem/post/impl/ModeTracker.cpp

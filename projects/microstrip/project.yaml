@@ -16,7 +16,6 @@ conductors:
 terminals:
   - name: signal
     conductor: strip
-    current_loop: [[-0.000813, 0.000254, 0], [0.000813, 0.000254, 0], [0.000813, 0.001143, 0], [-0.000813, 0.001143, 0], [-0.000813, 0.000254, 0]]
 ports:
   - {name: port1, boundary_attribute: 10}
   - {name: port2, boundary_attribute: 11}

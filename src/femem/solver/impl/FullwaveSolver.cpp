@@ -6,6 +6,7 @@
 
 #include "femem/constants/Constants.hpp"
 
+#include <algorithm>
 #include <complex>
 #include <stdexcept>
 #include <vector>

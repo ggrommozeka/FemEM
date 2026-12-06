@@ -9,7 +9,8 @@ boundaries:
   - {attribute: 3, name: walls, kind: pec}
 paths:
   - name: te10
-    points: [[0.0, -0.00508, -0.002], [0.0, 0.00508, -0.002]]
+    from: [0.0, -0.00508]
+    to: [0.0, 0.00508]
 ports:
   - {name: port1, boundary_attribute: 1}
   - {name: port2, boundary_attribute: 2}

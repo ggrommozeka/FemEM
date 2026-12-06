@@ -9,6 +9,7 @@
 #include <cmath>
 #include <filesystem>
 #include <stdexcept>
+#include <utility>
 
 namespace femem::project
 {
@@ -44,6 +45,112 @@ model::BoundaryKind KindOf(const std::string &name)
 	if (name == "impedance") return model::BoundaryKind::impedance;
 	if (name == "open") return model::BoundaryKind::open_boundary;
 	Invalid("unknown boundary kind '" + name + "'");
+}
+
+/*****************************************************************************/
+
+double UnitScaleOf(const YAML::Node &root)
+{
+	if (!root["units"])
+	{
+		return 1.0;
+	}
+	const auto name = root["units"].as<std::string>();
+	if (name == "m") return 1.0;
+	if (name == "mm") return 1.0e-3;
+	if (name == "um") return 1.0e-6;
+	Invalid("units must be m, mm, or um");
+}
+
+/*****************************************************************************/
+
+std::array<double, 2> Point2Of
+(
+	const YAML::Node &node,
+	double scale,
+	const std::string &what
+)
+{
+	if (!node.IsSequence() || node.size() < 2)
+	{
+		Invalid(what + " point is [x, y] in the port frame");
+	}
+	if (node.size() > 2)
+	{
+		Invalid(what + " is port-local: use [x, y], not a 3D point");
+	}
+	return {node[0].as<double>() * scale, node[1].as<double>() * scale};
+}
+
+/*****************************************************************************/
+
+PathSpec PathOf(const YAML::Node &node, double scale, const std::string &what)
+{
+	PathSpec spec;
+	if (node.IsSequence())
+	{
+		spec.kind = PathKind::polyline;
+		for (const auto &point : node)
+		{
+			spec.polyline.push_back(Point2Of(point, scale, what));
+		}
+		return spec;
+	}
+	if (!node.IsMap())
+	{
+		Invalid(what + " must be a path");
+	}
+	if (node["rect"])
+	{
+		spec.kind = PathKind::rectangle;
+		spec.from = Point2Of(Need(node["rect"], "min"), scale, what);
+		spec.to = Point2Of(Need(node["rect"], "max"), scale, what);
+		return spec;
+	}
+	if (node["circle"])
+	{
+		spec.kind = PathKind::circle;
+		spec.center = Point2Of(Need(node["circle"], "center"), scale, what);
+		spec.radius = Need(node["circle"], "radius").as<double>() * scale;
+		spec.segments = node["circle"]["segments"]
+			? node["circle"]["segments"].as<int>() : 0;
+		return spec;
+	}
+	if (node["polyline"])
+	{
+		spec.kind = PathKind::polyline;
+		for (const auto &point : node["polyline"])
+		{
+			spec.polyline.push_back(Point2Of(point, scale, what));
+		}
+		return spec;
+	}
+	if (node["around"])
+	{
+		spec.kind = PathKind::around;
+		spec.from_conductor = node["around"].as<std::string>();
+		if (node["offset"])
+		{
+			spec.offset = node["offset"].as<double>() * scale;
+		}
+		return spec;
+	}
+	if (node["from"] && node["to"] && node["from"].IsSequence())
+	{
+		spec.kind = PathKind::segment;
+		spec.from = Point2Of(node["from"], scale, what);
+		spec.to = Point2Of(node["to"], scale, what);
+		return spec;
+	}
+	if (node["from"] && node["to"] && node["from"].IsScalar())
+	{
+		spec.kind = PathKind::between;
+		spec.from_conductor = node["from"].as<std::string>();
+		spec.to_conductor = node["to"].as<std::string>();
+		return spec;
+	}
+	Invalid(
+		what + " needs from/to, rect, circle, polyline, or around");
 }
 
 /*****************************************************************************/
@@ -145,6 +252,7 @@ Project::Project(const std::string &path)
 	}
 
 	directory = std::filesystem::path(path).parent_path().string();
+	const double scale = UnitScaleOf(root);
 	name = Need(root, "name").as<std::string>();
 	order = Need(root, "order").as<int>();
 	if (order < 1)
@@ -167,6 +275,24 @@ Project::Project(const std::string &path)
 		Invalid("mesh file does not exist: " + mesh_path);
 	}
 	mesh = std::make_unique<mfem::Mesh>(mesh_path.c_str(), 1, 1, true);
+	if (root["mesh_scale"])
+	{
+		const double mesh_scale = root["mesh_scale"].as<double>();
+		if (!(mesh_scale > 0.0))
+		{
+			Invalid("mesh_scale must be positive");
+		}
+		for (int vertex = 0; vertex < mesh->GetNV(); ++vertex)
+		{
+			double *coordinates = mesh->GetVertex(vertex);
+			coordinates[0] *= mesh_scale;
+			coordinates[1] *= mesh_scale;
+			if (mesh->SpaceDimension() > 2)
+			{
+				coordinates[2] *= mesh_scale;
+			}
+		}
+	}
 	model = std::make_unique<model::AttributeModel>(*mesh);
 
 	for (const auto &entry : Need(root, "materials"))
@@ -204,30 +330,60 @@ Project::Project(const std::string &path)
 	{
 		for (const auto &entry : root["terminals"])
 		{
-			model::Terminal terminal;
+			TerminalSpec terminal;
 			terminal.name = Need(entry, "name").as<std::string>();
 			terminal.conductor = Need(entry, "conductor").as<std::string>();
+			bool known = false;
+			for (const auto &conductor : model->Conductors())
+			{
+				if (conductor.name == terminal.conductor)
+				{
+					known = true;
+				}
+			}
+			if (!known)
+			{
+				Invalid("terminal conductor is unknown: " + terminal.conductor);
+			}
+			if (entry["voltage"])
+			{
+				terminal.voltage = PathOf(entry["voltage"], scale, terminal.name);
+			}
 			if (entry["voltage_path"])
 			{
-				terminal.voltage_path = PolylineOf(
-					entry["voltage_path"], terminal.name + " voltage_path");
+				terminal.voltage = PathOf(entry["voltage_path"], scale, terminal.name);
 			}
 			if (entry["current_loop"])
 			{
-				terminal.current_loop = PolylineOf(
-					entry["current_loop"], terminal.name + " current_loop");
+				terminal.current = PathOf(entry["current_loop"], scale, terminal.name);
 			}
-			model->AddTerminal(std::move(terminal));
+			else
+			{
+				terminal.current.kind = PathKind::around;
+				terminal.current.from_conductor = terminal.conductor;
+				if (entry["offset"])
+				{
+					terminal.current.offset = entry["offset"].as<double>() * scale;
+				}
+			}
+			terminals.push_back(std::move(terminal));
 		}
 	}
 	if (root["paths"])
 	{
 		for (const auto &entry : root["paths"])
 		{
-			model::IntegrationPath path_value;
+			NamedPathSpec path_value;
 			path_value.name = Need(entry, "name").as<std::string>();
-			path_value.path = PolylineOf(Need(entry, "points"), path_value.name);
-			model->AddPath(std::move(path_value));
+			if (entry["points"])
+			{
+				path_value.path = PathOf(entry["points"], scale, path_value.name);
+			}
+			else
+			{
+				path_value.path = PathOf(entry, scale, path_value.name);
+			}
+			path_specs.push_back(std::move(path_value));
 		}
 	}
 	for (const auto &entry : Need(root, "ports"))
@@ -236,7 +392,27 @@ Project::Project(const std::string &path)
 		face.name = Need(entry, "name").as<std::string>();
 		face.boundary_attribute = Need(entry, "boundary_attribute").as<int>();
 		face.length_to_reference_m = entry["length_to_reference_m"]
-			? entry["length_to_reference_m"].as<double>() : 0.0;
+			? entry["length_to_reference_m"].as<double>() * scale : 0.0;
+		if (entry["frame"])
+		{
+			PortFrame frame;
+			const auto &node = entry["frame"];
+			const auto origin = Need(node, "origin");
+			const auto axis_u = Need(node, "u");
+			const auto axis_v = Need(node, "v");
+			frame.origin = {
+				origin[0].as<double>() * scale,
+				origin[1].as<double>() * scale,
+				origin[2].as<double>() * scale
+			};
+			frame.axis_u = {
+				axis_u[0].as<double>(), axis_u[1].as<double>(), axis_u[2].as<double>()
+			};
+			frame.axis_v = {
+				axis_v[0].as<double>(), axis_v[1].as<double>(), axis_v[2].as<double>()
+			};
+			frame_overrides.emplace_back(face.name, frame);
+		}
 		model->AddPort(std::move(face));
 	}
 
@@ -324,8 +500,8 @@ Project::Project(const std::string &path)
 				if (entry["rectangular"])
 				{
 					check.rectangular_set = true;
-					check.width = Need(entry["rectangular"], "a").as<double>();
-					check.height = Need(entry["rectangular"], "b").as<double>();
+					check.width = Need(entry["rectangular"], "a").as<double>() * scale;
+					check.height = Need(entry["rectangular"], "b").as<double>() * scale;
 					check.rectangular_count = entry["rectangular"]["count"]
 						? entry["rectangular"]["count"].as<int>() : 5;
 					if (entry["rectangular"]["kc2_rel_tol"])
@@ -361,8 +537,8 @@ Project::Project(const std::string &path)
 				if (entry["coax"])
 				{
 					check.tem_coax_set = true;
-					check.inner_radius = Need(entry["coax"], "inner_radius").as<double>();
-					check.outer_radius = Need(entry["coax"], "outer_radius").as<double>();
+					check.inner_radius = Need(entry["coax"], "inner_radius").as<double>() * scale;
+					check.outer_radius = Need(entry["coax"], "outer_radius").as<double>() * scale;
 					check.z_rel_tol = Need(entry["coax"], "z_rel_tol").as<double>();
 					check.beta_rel_tol = entry["coax"]["beta_rel_tol"]
 						? entry["coax"]["beta_rel_tol"].as<double>() : 1.0e-3;
@@ -384,8 +560,16 @@ Project::Project(const std::string &path)
 					check.field_ratio_tol = entry["field_ratio_tol"].as<double>();
 					const auto &a = Need(entry, "field_a");
 					const auto &b = Need(entry, "field_b");
-					check.field_a = {a[0].as<double>(), a[1].as<double>(), a[2].as<double>()};
-					check.field_b = {b[0].as<double>(), b[1].as<double>(), b[2].as<double>()};
+					check.field_a = {
+						a[0].as<double>() * scale,
+						a[1].as<double>() * scale,
+						a[2].as<double>() * scale
+					};
+					check.field_b = {
+						b[0].as<double>() * scale,
+						b[1].as<double>() * scale,
+						b[2].as<double>() * scale
+					};
 				}
 				if (entry["require_materials"])
 				{
@@ -401,8 +585,8 @@ Project::Project(const std::string &path)
 		{
 			const auto &node = checks["tm11"];
 			tm11.set = true;
-			tm11.width = Need(node, "a").as<double>();
-			tm11.height = Need(node, "b").as<double>();
+			tm11.width = Need(node, "a").as<double>() * scale;
+			tm11.height = Need(node, "b").as<double>() * scale;
 			if (node["residual_tol"]) tm11.residual_tol = node["residual_tol"].as<double>();
 			if (node["beta_rel_tol"]) tm11.beta_rel_tol = node["beta_rel_tol"].as<double>();
 			if (node["kc2_rel_tol"]) tm11.kc2_rel_tol = node["kc2_rel_tol"].as<double>();
@@ -473,6 +657,19 @@ const std::vector<FrequencyCheck> &Project::FrequencyChecks() const
 	return frequency_checks;
 }
 const Tm11Check &Project::Tm11() const { return tm11; }
+const std::vector<TerminalSpec> &Project::Terminals() const { return terminals; }
+const std::vector<NamedPathSpec> &Project::PathSpecs() const { return path_specs; }
+const PortFrame *Project::FrameOverride(const std::string &port) const
+{
+	for (const auto &entry : frame_overrides)
+	{
+		if (entry.first == port)
+		{
+			return &entry.second;
+		}
+	}
+	return nullptr;
+}
 
 /*****************************************************************************/
 
