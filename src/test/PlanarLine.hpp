@@ -19,13 +19,20 @@
 
 #pragma once
 
-#include "RectangularWaveguide/Auxiliary.hpp"
+#include "femem/constants/Constants.hpp"
+#include "femem/discretization/Discretization.hpp"
+#include "femem/formulation/impl/PortMixedFormulation.hpp"
+#include "femem/model/impl/AttributeModel.hpp"
+#include "femem/solver/impl/PortSolver.hpp"
+
+#include "mfem.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -42,8 +49,7 @@ inline constexpr int SHIELD = 3;
 
 inline constexpr double SPEED_OF_LIGHT = 299792458.0;
 inline constexpr double VACUUM_PERMEABILITY = 4.0e-7 * M_PI;
-inline constexpr double FREE_SPACE_IMPEDANCE =
-	VACUUM_PERMEABILITY * SPEED_OF_LIGHT;
+inline constexpr double FREE_SPACE_IMPEDANCE = femem::constants::Eta0;
 
 // Two percent covers the PEC box and the mesh. The microstrip comparison
 // lands below half a percent and the CPW comparison below one percent.
@@ -374,280 +380,16 @@ inline mfem::Mesh BuildCrossSection(const CrossSection &spec)
 
 /*****************************************************************************/
 
-/*! \brief Solve a positive-definite parallel mass-matrix system.
-*   \param matrix system matrix
-*   \param right_hand right-hand side
-*   \param solution resulting true-dof vector
-*/
-inline void SolveMass
-(
-	mfem::HypreParMatrix &matrix,
-	const mfem::Vector &right_hand,
-	mfem::Vector &solution
-)
-{
-	auto smoother = mfem::HypreSmoother(matrix, mfem::HypreSmoother::Jacobi);
-	auto solver = mfem::CGSolver(MPI_COMM_WORLD);
-	solver.SetRelTol(1.0e-12);
-	solver.SetAbsTol(0.0);
-	solver.SetMaxIter(2000);
-	solver.SetPrintLevel(0);
-	solver.SetPreconditioner(smoother);
-	solver.SetOperator(matrix);
-	solution = 0.0;
-	solver.Mult(right_hand, solution);
-	MFEM_VERIFY(solver.GetConverged(), "mass-matrix solve did not converge");
-}
-
-/*****************************************************************************/
-
-/*! \brief Reconstruct transverse H from one electric eigenmode.
-*   \param frequency operating frequency
-*   \param gamma propagation constant alpha + j beta
-*   \param et_real real transverse electric field
-*   \param et_imag imaginary transverse electric field
-*   \param ez_real real longitudinal electric field
-*   \param ez_imag imaginary longitudinal electric field
-*   \param ht_real resulting real transverse magnetic field
-*   \param ht_imag resulting imaginary transverse magnetic field
-*/
-inline void ReconstructMagneticField
-(
-	double frequency,
-	std::complex<double> gamma,
-	mfem::ParGridFunction &et_real,
-	mfem::ParGridFunction &et_imag,
-	mfem::ParGridFunction &ez_real,
-	mfem::ParGridFunction &ez_imag,
-	mfem::ParGridFunction &ht_real,
-	mfem::ParGridFunction &ht_imag
-)
-{
-	auto &nd_space = *et_real.ParFESpace();
-	auto &h1_space = *ez_real.ParFESpace();
-	auto omega_mu = mfem::ConstantCoefficient
-	(
-		2.0 * M_PI * frequency * VACUUM_PERMEABILITY
-	);
-	auto rotation = mfem::DenseMatrix(2);
-	rotation = 0.0;
-	rotation(0, 1) = -1.0;
-	rotation(1, 0) = 1.0;
-	auto rotation_coefficient = mfem::MatrixConstantCoefficient(rotation);
-
-	auto mt_form = mfem::ParBilinearForm(&nd_space);
-	mt_form.AddDomainIntegrator(new mfem::VectorFEMassIntegrator(omega_mu));
-	mt_form.Assemble();
-	mt_form.Finalize();
-	auto mt = std::unique_ptr<mfem::HypreParMatrix>(mt_form.ParallelAssemble());
-
-	auto cz_form = mfem::ParMixedBilinearForm(&h1_space, &nd_space);
-	cz_form.AddDomainIntegrator
-	(
-		new mfem::MixedVectorGradientIntegrator(rotation_coefficient)
-	);
-	cz_form.Assemble();
-	cz_form.Finalize();
-	auto cz = std::unique_ptr<mfem::HypreParMatrix>(cz_form.ParallelAssemble());
-
-	auto zt_form = mfem::ParBilinearForm(&nd_space);
-	zt_form.AddDomainIntegrator
-	(
-		new mfem::VectorFEMassIntegrator(rotation_coefficient)
-	);
-	zt_form.Assemble();
-	zt_form.Finalize();
-	auto zt = std::unique_ptr<mfem::HypreParMatrix>(zt_form.ParallelAssemble());
-
-	auto et_r = std::unique_ptr<mfem::HypreParVector>(et_real.GetTrueDofs());
-	auto et_i = std::unique_ptr<mfem::HypreParVector>(et_imag.GetTrueDofs());
-	auto ez_r = std::unique_ptr<mfem::HypreParVector>(ez_real.GetTrueDofs());
-	auto ez_i = std::unique_ptr<mfem::HypreParVector>(ez_imag.GetTrueDofs());
-	auto zt_et_r = mfem::Vector(nd_space.GetTrueVSize());
-	auto zt_et_i = mfem::Vector(nd_space.GetTrueVSize());
-	auto cz_ez_r = mfem::Vector(nd_space.GetTrueVSize());
-	auto cz_ez_i = mfem::Vector(nd_space.GetTrueVSize());
-	zt->Mult(*et_r, zt_et_r);
-	zt->Mult(*et_i, zt_et_i);
-	cz->Mult(*ez_r, cz_ez_r);
-	cz->Mult(*ez_i, cz_ez_i);
-
-	auto rhs_r = cz_ez_r;
-	auto rhs_i = cz_ez_i;
-	rhs_r.Add(gamma.real(), zt_et_r);
-	rhs_r.Add(-gamma.imag(), zt_et_i);
-	rhs_i.Add(gamma.real(), zt_et_i);
-	rhs_i.Add(gamma.imag(), zt_et_r);
-	auto solution_r = mfem::Vector(nd_space.GetTrueVSize());
-	auto solution_i = mfem::Vector(nd_space.GetTrueVSize());
-	SolveMass(*mt, rhs_r, solution_r);
-	SolveMass(*mt, rhs_i, solution_i);
-
-	// j Mt Ht = rhs, hence Ht = -j Mt^{-1} rhs.
-	solution_r *= -1.0;
-	ht_real.SetFromTrueDofs(solution_i);
-	ht_imag.SetFromTrueDofs(solution_r);
-}
-
-/*****************************************************************************/
-
-/*! \brief Cell index of a tensor-product node interval containing \a value.
-*   \param nodes strictly increasing coordinates
-*   \param value coordinate to locate
-*   \return interval index in [0, nodes.size() - 2]
-*/
-inline int LocateCell(const std::vector<double> &nodes, double value)
-{
-	const int last = static_cast<int>(nodes.size()) - 2;
-	int index = 0;
-	while (index < last && nodes[static_cast<std::size_t>(index + 1)] <= value)
-	{
-		++index;
-	}
-	return index;
-}
-
-/*****************************************************************************/
-
-/*! \brief Integrate Ht along a straight segment of a Cartesian mesh.
-*   \param real real magnetic field
-*   \param imag imaginary magnetic field
-*   \param abscissae mesh lines, the same ones used to build the mesh
-*   \param ordinates mesh lines, the same ones used to build the mesh
-*   \param segment physical segment, oriented along the contour
-*   \param samples number of trapezoid nodes, at least 2
-*   \return complex line integral of Ht · dl
-*/
-inline std::complex<double> IntegrateSegment
-(
-	mfem::ParGridFunction &real,
-	mfem::ParGridFunction &imag,
-	const std::vector<double> &abscissae,
-	const std::vector<double> &ordinates,
-	const CurrentSegment &segment,
-	int samples
-)
-{
-	MFEM_VERIFY(samples >= 2, "need at least two samples");
-	const double dx = segment.x1 - segment.x0;
-	const double dy = segment.y1 - segment.y0;
-	const double length = std::hypot(dx, dy);
-	MFEM_VERIFY(length > 0.0, "current segment has zero length");
-	const int nx = static_cast<int>(abscissae.size());
-	auto &mesh = *real.ParFESpace()->GetParMesh();
-
-	auto tangential = std::vector<std::complex<double>>(
-		static_cast<std::size_t>(samples));
-	for (int sample = 0; sample < samples; ++sample)
-	{
-		const double fraction = static_cast<double>(sample) / (samples - 1);
-		const double x = segment.x0 + fraction * dx;
-		const double y = segment.y0 + fraction * dy;
-		const int i = LocateCell(abscissae, x);
-		const int j = LocateCell(ordinates, y);
-		const int element = j * (nx - 1) + i;
-		const double xi = (x - abscissae[static_cast<std::size_t>(i)]) /
-			(abscissae[static_cast<std::size_t>(i + 1)] -
-				abscissae[static_cast<std::size_t>(i)]);
-		const double eta = (y - ordinates[static_cast<std::size_t>(j)]) /
-			(ordinates[static_cast<std::size_t>(j + 1)] -
-				ordinates[static_cast<std::size_t>(j)]);
-
-		auto ip = mfem::IntegrationPoint{};
-		ip.Set2(xi, eta);
-		auto *transformation = mesh.GetElementTransformation(element);
-		transformation->SetIntPoint(&ip);
-		auto physical = mfem::Vector(2);
-		transformation->Transform(ip, physical);
-		MFEM_VERIFY(std::abs(physical(0) - x) <= 1.0e-8 * std::max(1.0, std::abs(x)) &&
-			std::abs(physical(1) - y) <= 1.0e-8 * std::max(1.0, std::abs(y)),
-			"tensor element index does not contain the sample");
-
-		auto value_real = mfem::Vector(2);
-		auto value_imag = mfem::Vector(2);
-		real.GetVectorValue(element, ip, value_real);
-		imag.GetVectorValue(element, ip, value_imag);
-		tangential[static_cast<std::size_t>(sample)] =
-		{
-			(value_real(0) * dx + value_real(1) * dy) / length,
-			(value_imag(0) * dx + value_imag(1) * dy) / length
-		};
-	}
-
-	auto integral = std::complex<double>{};
-	const double step = length / (samples - 1);
-	for (int sample = 0; sample < samples - 1; ++sample)
-	{
-		integral += 0.5 * step * (
-			tangential[static_cast<std::size_t>(sample)] +
-			tangential[static_cast<std::size_t>(sample + 1)]);
-	}
-	return integral;
-}
-
-/*****************************************************************************/
-
-/*! \brief Integrate complex longitudinal Poynting power.
-*   \param et_real real transverse electric field
-*   \param et_imag imaginary transverse electric field
-*   \param ht_real real transverse magnetic field
-*   \param ht_imag imaginary transverse magnetic field
-*   \return one-half integral of Et cross conjugate Ht
-*/
-inline std::complex<double> LongitudinalPower
-(
-	mfem::ParGridFunction &et_real,
-	mfem::ParGridFunction &et_imag,
-	mfem::ParGridFunction &ht_real,
-	mfem::ParGridFunction &ht_imag
-)
-{
-	auto &mesh = *et_real.ParFESpace()->GetParMesh();
-	auto l2_collection = mfem::L2_FECollection(7, 2);
-	auto l2_space = mfem::ParFiniteElementSpace(&mesh, &l2_collection);
-	auto cross = [&l2_space](
-		mfem::ParGridFunction &left,
-		mfem::ParGridFunction &right
-	)
-	{
-		auto coefficient = mfem::VectorGridFunctionCoefficient(&left);
-		auto operation = mfem::ParDiscreteLinearOperator
-		(
-			left.ParFESpace(), &l2_space
-		);
-		operation.AddDomainInterpolator
-		(
-			new mfem::ScalarCrossProductInterpolator(coefficient)
-		);
-		operation.Assemble();
-		operation.Finalize();
-		auto product = mfem::ParGridFunction(&l2_space);
-		operation.Mult(right, product);
-		auto one = mfem::ConstantCoefficient(1.0);
-		auto integral = mfem::ParLinearForm(&l2_space);
-		integral.AddDomainIntegrator(new mfem::DomainLFIntegrator(one));
-		integral.Assemble();
-		return integral(product);
-	};
-	const double real_part = 0.5 *
-		(cross(et_real, ht_real) + cross(et_imag, ht_imag));
-	const double imag_part = 0.5 *
-		(cross(et_imag, ht_real) - cross(et_real, ht_imag));
-	return {real_part, imag_part};
-}
-
-/*****************************************************************************/
-
-/*! \brief Full-wave quasi-TEM analysis of one planar cross-section.
-*   \param mesh serial cross-section, consumed only as a template
+/*! \brief Full-wave quasi-TEM analysis through PortSolver.
+*   \param mesh serial cross-section
 *   \param epsilon relative permittivity by element attribute
 *   \param frequency operating frequency, Hz
 *   \param beta_guess shift-invert target for beta
 *   \param order finite-element order
 *   \param modes number of requested propagating modes
 *   \param buffer extra eigenpairs for the spectral transform
-*   \param abscissae vertical mesh lines, matching the mesh construction
-*   \param ordinates horizontal mesh lines, matching the mesh construction
+*   \param abscissae retained so the historical signature stays valid
+*   \param ordinates retained so the historical signature stays valid
 *   \param current_path Ampere contour, counterclockwise around the strip
 *   \return propagation constant, effective permittivity and Zpi
 */
@@ -665,45 +407,79 @@ inline QuasiTemResult AnalyzeQuasiTem
 	const std::vector<CurrentSegment> &current_path
 )
 {
+	(void)abscissae;
+	(void)ordinates;
+
 	auto parallel = mfem::ParMesh(MPI_COMM_WORLD, mesh);
-	auto nd_collection = mfem::ND_FECollection(order, 2);
-	auto h1_collection = mfem::H1_FECollection(order, 2);
-	auto nd_space = mfem::ParFiniteElementSpace(&parallel, &nd_collection);
-	auto h1_space = mfem::ParFiniteElementSpace(&parallel, &h1_collection);
+	auto model = femem::model::AttributeModel(parallel);
+	for (int element = 0; element < parallel.GetNE(); ++element)
+	{
+		const int attribute = parallel.GetAttribute(element);
+		auto *transformation = parallel.GetElementTransformation(element);
+		const auto &center = mfem::Geometries.GetCenter(
+			transformation->GetGeometryType());
+		const double value = epsilon.Eval(*transformation, center);
+		model.SetMaterial(
+			attribute, "material_" + std::to_string(attribute), value);
+	}
+	for (int element = 0; element < parallel.GetNBE(); ++element)
+	{
+		const int attribute = parallel.GetBdrAttribute(element);
+		model.SetBoundary(
+			attribute,
+			"boundary_" + std::to_string(attribute),
+			femem::model::BoundaryKind::pec);
+	}
 
-	auto propagation = std::vector<std::complex<double>>{};
-	auto transverse = std::vector<mfem::PetscParVector *>{};
-	auto longitudinal = std::vector<mfem::PetscParVector *>{};
-	PatternAnalysisMixed
-	(
-		propagation, modes, buffer, beta_guess, frequency, epsilon,
-		transverse, nd_space, h1_space, parallel, &longitudinal
-	);
+	auto loop = femem::model::Polyline{};
+	if (!current_path.empty())
+	{
+		loop.points.push_back({
+			current_path.front().x0, current_path.front().y0, 0.0});
+		for (const auto &segment : current_path)
+		{
+			loop.points.push_back({segment.x1, segment.y1, 0.0});
+		}
+	}
+	model.AddConductor({"strip", {STRIP_LOWER, STRIP_UPPER}, "shield"});
+	model.AddConductor({"shield", {SHIELD}, {}});
+	auto terminal = femem::model::Terminal{};
+	terminal.name = "signal";
+	terminal.conductor = "strip";
+	terminal.current_loop = loop;
+	model.AddTerminal(terminal);
 
-	const double wavenumber = FreeSpaceK0(frequency);
+	auto space = femem::discretization::Discretization(
+		parallel, order, femem::discretization::SpaceKind::product_nedelec_h1);
+	auto request = femem::solver::EigenRequest{};
+	request.modes = modes;
+	request.buffer = buffer;
+	request.smallest_real = beta_guess == 0.0;
+	request.target = beta_guess > 0.0
+		? -beta_guess * beta_guess
+		: beta_guess * beta_guess;
+	auto solver = femem::solver::PortSolver(
+		model,
+		space,
+		std::make_unique<femem::formulation::PortMixedFormulation>(model, space),
+		std::make_unique<femem::solver::SlepcShiftInvert>(),
+		femem::solver::DefaultPortPostprocessors(
+			model, space, femem::result::NormalizationKind::power),
+		request);
+	solver.Solve(femem::model::Frequency{frequency});
+	const auto &spectrum = solver.Spectrum();
+
+	const double wavenumber = femem::constants::Wavenumber(frequency);
 	int best = -1;
 	double best_distance = 1.0e300;
-	int rank = 0;
-	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-	if (rank == 0)
+	for (int mode = 0; mode < static_cast<int>(spectrum.modes.size()); ++mode)
 	{
-		std::cout << "Eigenpairs (" << propagation.size() << "):\n";
-	}
-	for (int mode = 0; mode < static_cast<int>(propagation.size()); ++mode)
-	{
-		const double beta = propagation[static_cast<std::size_t>(mode)].real();
-		const double alpha = std::abs(
-			propagation[static_cast<std::size_t>(mode)].imag());
-		if (rank == 0)
-		{
-			std::cout << "  " << mode << " beta/k0=" << beta / wavenumber
-				<< " alpha=" << alpha << "\n";
-		}
-		if (!(beta > 0.0) || alpha > 0.05 * std::abs(beta))
+		const auto &candidate = spectrum.modes[static_cast<std::size_t>(mode)];
+		if (!candidate.propagating)
 		{
 			continue;
 		}
-		const double distance = std::abs(beta - beta_guess);
+		const double distance = std::abs(candidate.gamma.imag() - beta_guess);
 		if (distance < best_distance)
 		{
 			best_distance = distance;
@@ -711,62 +487,21 @@ inline QuasiTemResult AnalyzeQuasiTem
 		}
 	}
 	MFEM_VERIFY(best >= 0, "no propagating quasi-TEM mode was found");
-
-	auto et_real = mfem::ParGridFunction(&nd_space);
-	auto et_imag = mfem::ParGridFunction(&nd_space);
-	auto ez_real = mfem::ParGridFunction(&h1_space);
-	auto ez_imag = mfem::ParGridFunction(&h1_space);
-	ExtractModeFromEigenvector
-	(
-		nd_space, transverse[static_cast<std::size_t>(best)], et_real, et_imag
-	);
-	ExtractModeFromEigenvector
-	(
-		h1_space, longitudinal[static_cast<std::size_t>(best)], ez_real, ez_imag
-	);
-
-	const auto gamma = std::complex<double>
-	{
-		std::abs(propagation[static_cast<std::size_t>(best)].imag()),
-		propagation[static_cast<std::size_t>(best)].real()
-	};
-	auto ht_real = mfem::ParGridFunction(&nd_space);
-	auto ht_imag = mfem::ParGridFunction(&nd_space);
-	ReconstructMagneticField
-	(
-		frequency, gamma, et_real, et_imag, ez_real, ez_imag, ht_real, ht_imag
-	);
-
-	auto current = std::complex<double>{};
-	for (const auto &segment : current_path)
-	{
-		current += IntegrateSegment
-		(
-			ht_real, ht_imag, abscissae, ordinates, segment, 64
-		);
-	}
-	const auto power = LongitudinalPower(et_real, et_imag, ht_real, ht_imag);
-	MFEM_VERIFY(std::norm(current) > 0.0, "signal current vanished");
-
-	for (auto *vector : transverse)
-	{
-		delete vector;
-	}
-	for (auto *vector : longitudinal)
-	{
-		delete vector;
-	}
+	const auto &chosen = spectrum.modes[static_cast<std::size_t>(best)];
+	MFEM_VERIFY(chosen.impedance.has_pi, "power-current impedance was not computed");
 
 	QuasiTemResult result;
-	result.beta = gamma.imag();
-	result.alpha = gamma.real();
+	result.beta = chosen.gamma.imag();
+	result.alpha = chosen.gamma.real();
 	result.eps_eff = (result.beta / wavenumber) * (result.beta / wavenumber);
-	result.current = current;
-	result.power = power;
-	result.impedance = 2.0 * power / std::norm(current);
+	result.current = chosen.terminals.empty()
+		? std::complex<double>{}
+		: chosen.terminals.front().current;
+	result.power = chosen.power;
+	result.impedance = chosen.impedance.pi;
 	result.elements = mesh.GetNE();
-	result.dofs = static_cast<int>(nd_space.GlobalTrueVSize() +
-		h1_space.GlobalTrueVSize());
+	result.dofs = static_cast<int>(
+		space.Nedelec().GlobalTrueVSize() + space.H1().GlobalTrueVSize());
 	return result;
 }
 

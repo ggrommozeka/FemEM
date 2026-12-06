@@ -177,14 +177,47 @@ set(CMAKE_BUILD_RPATH
 # Tests are run directly, e.g. ./<test_name>, without mpirun
 # (MPI is initialised in singleton mode inside main()).
 # ────────────────────────────────────────────────
+set(FEMEM_SOURCES
+    src/femem/model/impl/AttributeModel.cpp
+    src/femem/discretization/impl/NedelecH1.cpp
+    src/femem/formulation/impl/PortCutoffFormulation.cpp
+    src/femem/formulation/impl/PortMixedFormulation.cpp
+    src/femem/solver/impl/SlepcShiftInvert.cpp
+    src/femem/solver/impl/MumpsComplex.cpp
+    src/femem/solver/impl/PortSolver.cpp
+    src/femem/post/impl/FieldRecovery.cpp
+    src/femem/post/impl/ModeFilter.cpp
+    src/femem/post/impl/ModeTracker.cpp
+    src/femem/post/impl/Normalization.cpp
+    src/femem/post/impl/Impedance.cpp
+    src/femem/post/impl/Exporter.cpp
+)
+
+add_library(femem STATIC ${FEMEM_SOURCES})
+
+target_include_directories(femem
+    PUBLIC
+        ${CMAKE_SOURCE_DIR}/src
+)
+
+target_link_libraries(femem
+    PUBLIC
+        MFEM_LIBRARY
+        MUMPS_LIBRARY
+        MPI::MPI_CXX
+)
+
 set(TEST_CPP_SOURCES
     src/test/RectangularWaveguide/complex_eigenvalues_wr90_lossless/complex_eigenvalues_wr90_lossless.cpp
     src/test/RectangularWaveguide/part_filled_port_extract/part_filled_port_extract.cpp
     src/test/RectangularWaveguide/part_filled_waveguide_sparam/part_filled_waveguide_sparam.cpp
     src/test/RectangularWaveguide/rectangular_waveguide_te10/rectangular_waveguide_te10.cpp
     src/test/RectangularWaveguide/rectangular_waveguide_te10_sweep/rectangular_waveguide_te10_sweep.cpp
+    src/test/RectangularWaveguide/tm11_field_ratio/tm11_field_ratio.cpp
     src/test/Microstrip/microstrip_characteristic_impedance/microstrip_characteristic_impedance.cpp
     src/test/Coplanar/cpw_characteristic_impedance/cpw_characteristic_impedance.cpp
+    src/test/CoaxialWaveguide/coax_tem_impedance/coax_tem_impedance.cpp
+    src/test/femem/gamma_sheet/gamma_sheet.cpp
     src/test/slau/solve_3x3_system/solve_3x3_system.cpp
     src/test/slau/eigen_test/eigen_test.cpp
     src/test/slau/hypre_test/hypre_test.cpp
@@ -216,6 +249,7 @@ foreach(_test_source IN LISTS TEST_CPP_SOURCES)
 
     target_link_libraries(${_test_name}
         PRIVATE
+            femem
             MFEM_LIBRARY
             MUMPS_LIBRARY
             MPI::MPI_CXX
