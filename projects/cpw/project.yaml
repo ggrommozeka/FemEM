@@ -1,0 +1,48 @@
+name: cpw
+order: 2
+mesh: cpw.mesh
+materials:
+  - {attribute: 1, name: substrate, epsilon_r: 10.0}
+  - {attribute: 2, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: strip_lower, kind: pec}
+  - {attribute: 2, name: strip_upper, kind: pec}
+  - {attribute: 3, name: shield_wall, kind: pec}
+  - {attribute: 10, name: aperture1, kind: port}
+  - {attribute: 11, name: aperture2, kind: port}
+conductors:
+  - {name: strip, reference: shield, boundary_attributes: [1, 2]}
+  - {name: shield, boundary_attributes: [3]}
+terminals:
+  - name: signal
+    conductor: strip
+    current_loop: [[-0.00069, 0.00045, 0], [0.00069, 0.00045, 0], [0.00069, 0.00119, 0], [-0.00069, 0.00119, 0], [-0.00069, 0.00045, 0]]
+ports:
+  - {name: port1, boundary_attribute: 10}
+  - {name: port2, boundary_attribute: 11}
+frequency:
+  hz: 2.0e9
+solver:
+  formulation: mixed
+  modes: 1
+  buffer: 5
+  beta_guess: 93.7000705443605
+  normalization: field_l2
+checks:
+  ports:
+    - port: port1
+      eps_eff: 4.996909840614195
+      eps_eff_rel_tol: 0.02
+      zpi: 49.8284238454317
+      zpi_rel_tol: 0.02
+      zpi_im_rel_tol: 0.02
+      alpha_over_beta_max: 0.001
+  scattering:
+    s11_max: 0.05
+    s22_max: 0.05
+    s21_min: 0.95
+    s21_max: 1.05
+    s12_min: 0.95
+    s12_max: 1.05
+    power_abs_tol: 0.08
+    phase_tol: 0.20

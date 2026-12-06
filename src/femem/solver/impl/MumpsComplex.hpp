@@ -48,6 +48,18 @@ class MumpsComplex final
 		mfem::Vector &real,
 		mfem::Vector &imag
 	) const;
+
+	/*! \brief Solve a matrix that is already the hermitian 2N block.
+	*   \param blocked system matrix, not owned
+	*   \param right_hand right-hand side in the same layout
+	*   \param solution solution in the same layout
+	*/
+	void SolveBlocked
+	(
+		mfem::HypreParMatrix &blocked,
+		const mfem::Vector &right_hand,
+		mfem::Vector &solution
+	) const;
 };
 
 /*****************************************************************************/

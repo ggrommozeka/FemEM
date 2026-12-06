@@ -8,6 +8,7 @@
 #include "femem/post/Auxiliary.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <complex>
 #include <stdexcept>
 
@@ -129,14 +130,32 @@ void FieldRecovery::Apply(result::PortSpectrum &spectrum) const
 		return;
 	}
 	auto &nd = space->Nedelec();
-	if (nd.GetVectorDim() != 2)
+	auto &mesh = space->Mesh();
+	double fill_epsilon = 1.0;
+	double fill_mu = 1.0;
+	const bool piecewise = !SameLosslessFill(*model, fill_epsilon, fill_mu);
+	bool current_loop = false;
+	for (const auto &terminal : model->Terminals())
 	{
-		// A surface mesh in three dimensions keeps Et and uses the
-		// homogeneous transverse-electric power identity downstream.
-		// The 2 by 2 rotation that reconstructs Ht is a planar operator.
+		if (terminal.current_loop.points.size() >= 2)
+		{
+			current_loop = true;
+		}
+	}
+	// Homogeneous TE without a current loop keeps the |Et| power identity.
+	// Piecewise fills and power-current impedance need Ht.
+	if (mesh.Dimension() != 2 || (!piecewise && !current_loop))
+	{
 		for (auto &mode : spectrum.modes)
 		{
-			if (!legacy_scale && mode.electric_z.real)
+			if (legacy_scale)
+			{
+				if (std::norm(mode.gamma) > 0.0 && mode.electric_t.real)
+				{
+					ScaleField(mode.electric_t, 1.0 / mode.gamma);
+				}
+			}
+			else if (mode.electric_z.real)
 			{
 				ScaleField(mode.electric_z, mode.gamma);
 			}
@@ -163,7 +182,20 @@ void FieldRecovery::Apply(result::PortSpectrum &spectrum) const
 	mass_form.Finalize();
 	auto mass = std::unique_ptr<mfem::HypreParMatrix>(mass_form.ParallelAssemble());
 
-	auto rotation = mfem::DenseMatrix(2);
+	const int space_dimension = mesh.SpaceDimension();
+	if (space_dimension == 3)
+	{
+		const double z = mesh.GetVertex(0)[2];
+		for (int vertex = 1; vertex < mesh.GetNV(); ++vertex)
+		{
+			if (std::abs(mesh.GetVertex(vertex)[2] - z) > 1.0e-8)
+			{
+				throw std::runtime_error(
+					"magnetic reconstruction expects a port face at constant z");
+			}
+		}
+	}
+	auto rotation = mfem::DenseMatrix(space_dimension);
 	rotation = 0.0;
 	rotation(0, 1) = -1.0;
 	rotation(1, 0) = 1.0;

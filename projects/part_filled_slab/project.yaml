@@ -1,0 +1,66 @@
+name: part_filled_slab
+order: 1
+mesh: part_filled_slab.mesh
+materials:
+  - {attribute: 1, name: slab, epsilon_r: 2.45}
+  - {attribute: 2, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: aperture1, kind: port}
+  - {attribute: 2, name: aperture2, kind: port}
+  - {attribute: 3, name: walls, kind: pec}
+ports:
+  - {name: port1, boundary_attribute: 1}
+  - {name: port2, boundary_attribute: 2}
+frequency:
+  start_hz: 4.0e9
+  stop_hz: 15.0e9
+  step_hz: 1.0e9
+solver:
+  formulation: mixed
+  modes: 1
+  buffer: 14
+  beta_guess: 226.0481334560418
+  normalization: field_l2
+checks:
+  ports:
+    - port: port1
+      require_materials: [1, 2]
+    - port: port2
+      require_materials: [1, 2]
+  scattering:
+    power_abs_tol: 0.18
+    row_power_abs_tol: 0.18
+    reciprocity_tol: 0.08
+  frequencies:
+  - hz: 4.0e9
+    beta_guess: -112.0291384419874
+  - hz: 5.0e9
+    beta_guess: -75.70382151716269
+  - hz: 6.0e9
+    beta_guess: 51.02769902986805
+  - hz: 7.0e9
+    beta_guess: 111.5981904947464
+  - hz: 8.0e9
+    beta_guess: 154.3370388725736
+  - hz: 9.0e9
+    beta_guess: 191.5753700428125
+    s11_max: 0.15
+    s21_abs_tol: 0.10
+    s21_deg: 84.4711144799886
+    s21_deg_tol: 20.0
+  - hz: 10.0e9
+    beta_guess: 226.0481334560418
+  - hz: 11.0e9
+    beta_guess: 258.862570225427
+    s11_max: 0.15
+    s21_abs_tol: 0.08
+    s21_deg: 25.4540281402498
+    s21_deg_tol: 20.0
+  - hz: 12.0e9
+    beta_guess: 290.5810339325355
+  - hz: 13.0e9
+    beta_guess: 321.5280387333621
+  - hz: 14.0e9
+    beta_guess: 351.9071717015398
+  - hz: 15.0e9
+    beta_guess: 381.853991325304
