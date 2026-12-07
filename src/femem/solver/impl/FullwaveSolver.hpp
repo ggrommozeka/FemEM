@@ -1,23 +1,25 @@
 /*! \file FullwaveSolver.hpp
-*   \brief Contract of the driven solver. Solve is not implemented.
+*   \brief Driven 3D solver fed by PortSpectrum.
 *
-*   The class is final and accepts port spectra so the call shape is
-*   fixed. A volume solution, a modal source and de-embedding belong to
-*   a later stage. The existing three-dimensional tests stay on their
-*   current path until that stage replaces them.
+*   Every port face gets the outgoing mass +gamma of its excited mode.
+*   The incident mode of one port enters only the right-hand side,
+*   2 gamma integral v · Einc. PEC walls are essential. The volume
+*   matrix does not depend on which port is driven, so one MUMPS
+*   factorization serves every column.
 */
 
 #pragma once
 
 #include "femem/discretization/Discretization.hpp"
-#include "femem/formulation/impl/FullwaveCurlFormulation.hpp"
 #include "femem/model/Model.hpp"
 #include "femem/result/PortMode.hpp"
 #include "femem/solver/Solver.hpp"
 #include "femem/solver/impl/MumpsComplex.hpp"
 
+#include "mfem.hpp"
+
 #include <memory>
-#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace femem::solver
@@ -25,8 +27,24 @@ namespace femem::solver
 
 /*****************************************************************************/
 
+/*! \struct PortCoupling
+*   \brief One port face, its submesh, and the mode that drives or terminates it.
+*
+*   The submesh and the port space are not owned. They must outlive the solve.
+*/
+struct PortCoupling
+{
+	std::string name; //!< port name
+	int boundary_attribute = 0; //!< volume boundary attribute
+	mfem::ParSubMesh *submesh = nullptr; //!< face submesh
+	mfem::ParFiniteElementSpace *port_space = nullptr; //!< trace Nedelec space
+	const result::PortMode *mode = nullptr; //!< excited or observed mode
+};
+
+/*****************************************************************************/
+
 /*! \class FullwaveSolver
-*   \brief Three-dimensional driven solver. Contract only, in this version.
+*   \brief Modal excitation of a 3D model from port spectra.
 */
 class FullwaveSolver final : public Solver
 {
@@ -34,49 +52,34 @@ class FullwaveSolver final : public Solver
 
 	using Parent = Solver;
 
-	/*! \brief Constructor. Nothing is assembled.
-	*   \param model three-dimensional markup, not owned
+	/*! \brief Constructor.
+	*   \param model volume markup, not owned
 	*   \param space volume Nedelec space, not owned
-	*   \param form curl-curl formulation
-	*   \param linear MUMPS strategy
-	*   \param ports one spectrum per port face, at the solve frequency
+	*   \param couplings one entry per port, not owned
+	*   \param linear MUMPS strategy, not owned
 	*/
 	FullwaveSolver
 	(
 		const model::Model &model,
 		discretization::Discretization &space,
-		std::unique_ptr<formulation::FullwaveCurlFormulation> form,
-		std::unique_ptr<MumpsComplex> linear,
-		const std::vector<result::PortSpectrum> &ports
-	)
-	:
-	model(&model),
-	space(&space),
-	form(std::move(form)),
-	linear(std::move(linear)),
-	ports(&ports)
-	{
-	}
+		const std::vector<PortCoupling> &couplings,
+		MumpsComplex &linear
+	);
 
-	void Solve(model::Frequency) override
-	{
-		throw std::logic_error(
-			"FullwaveSolver is not implemented in this version");
-	}
+	/*! \brief Assemble at this frequency and fill the two-port scattering matrix.
+	*   \param frequency operating frequency
+	*/
+	void Solve(model::Frequency frequency) override;
 
-	const result::Result &Result() const override
-	{
-		return result;
-	}
+	const result::Result &Result() const override;
 
 	private:
 
 	const model::Model *model; //!< not owned
 	discretization::Discretization *space; //!< not owned
-	std::unique_ptr<formulation::FullwaveCurlFormulation> form;
-	std::unique_ptr<MumpsComplex> linear;
-	const std::vector<result::PortSpectrum> *ports; //!< not owned
-	result::Result result; //!< empty until Solve exists
+	const std::vector<PortCoupling> *couplings; //!< not owned
+	MumpsComplex *linear; //!< not owned
+	result::Result result; //!< spectrum unused; scattering is filled
 };
 
 /*****************************************************************************/

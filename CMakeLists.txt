@@ -42,6 +42,8 @@ message(STATUS "Looking for MPI ...")
 find_package(MPI REQUIRED COMPONENTS C CXX)
 message(STATUS "Found MPI: ${MPI_CXX_FOUND} (C=${MPI_C_FOUND})")
 
+find_package(yaml-cpp REQUIRED)
+
 # ────────────────────────────────────────────────
 # Пути до зависимостей (переопределяются через -D)
 # ────────────────────────────────────────────────
@@ -185,6 +187,9 @@ set(FEMEM_SOURCES
     src/femem/solver/impl/SlepcShiftInvert.cpp
     src/femem/solver/impl/MumpsComplex.cpp
     src/femem/solver/impl/PortSolver.cpp
+    src/femem/solver/impl/FullwaveSolver.cpp
+    src/femem/project/Project.cpp
+    src/femem/project/TerminalPaths.cpp
     src/femem/post/impl/FieldRecovery.cpp
     src/femem/post/impl/ModeFilter.cpp
     src/femem/post/impl/ModeTracker.cpp
@@ -205,23 +210,42 @@ target_link_libraries(femem
         MFEM_LIBRARY
         MUMPS_LIBRARY
         MPI::MPI_CXX
+        yaml-cpp
 )
 
 set(TEST_CPP_SOURCES
-    src/test/RectangularWaveguide/complex_eigenvalues_wr90_lossless/complex_eigenvalues_wr90_lossless.cpp
-    src/test/RectangularWaveguide/part_filled_port_extract/part_filled_port_extract.cpp
-    src/test/RectangularWaveguide/part_filled_waveguide_sparam/part_filled_waveguide_sparam.cpp
-    src/test/RectangularWaveguide/rectangular_waveguide_te10/rectangular_waveguide_te10.cpp
-    src/test/RectangularWaveguide/rectangular_waveguide_te10_sweep/rectangular_waveguide_te10_sweep.cpp
-    src/test/RectangularWaveguide/tm11_field_ratio/tm11_field_ratio.cpp
-    src/test/Microstrip/microstrip_characteristic_impedance/microstrip_characteristic_impedance.cpp
-    src/test/Coplanar/cpw_characteristic_impedance/cpw_characteristic_impedance.cpp
-    src/test/CoaxialWaveguide/coax_tem_impedance/coax_tem_impedance.cpp
     src/test/femem/gamma_sheet/gamma_sheet.cpp
     src/test/slau/solve_3x3_system/solve_3x3_system.cpp
     src/test/slau/eigen_test/eigen_test.cpp
     src/test/slau/hypre_test/hypre_test.cpp
 )
+
+add_executable(run_project src/test/project/run_project.cpp)
+target_link_libraries(run_project PRIVATE femem GTest::gtest)
+target_include_directories(run_project PRIVATE src)
+
+add_executable(export_projects src/tools/export_projects.cpp)
+target_link_libraries(export_projects PRIVATE femem)
+target_include_directories(export_projects PRIVATE src)
+
+set(FEMEM_PROJECTS
+    wr90_te10
+    wr90_sweep
+    wr90_modes
+    part_filled_slab
+    part_filled_clone
+    part_filled_extract
+    microstrip
+    cpw
+    coax_tem
+    tm11
+)
+foreach(_project IN LISTS FEMEM_PROJECTS)
+    add_test(
+        NAME project_${_project}
+        COMMAND run_project "${CMAKE_SOURCE_DIR}/projects/${_project}/project.yaml"
+    )
+endforeach()
 
 enable_testing()
 
@@ -266,10 +290,6 @@ endforeach()
 # The air-filled part-filled sweep compares |S| with the CSV written by
 # the TE10 sweep. CTest lists part_filled first, so depend on the sweep
 # or the comparison reads a missing or stale file and is skipped.
-set_tests_properties(part_filled_waveguide_sparam PROPERTIES
-    DEPENDS rectangular_waveguide_te10_sweep
-)
-
 foreach(_libdir IN LISTS INSTALL_LIB_DIRS)
     if(EXISTS ${_libdir})
         install(CODE "

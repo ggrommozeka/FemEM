@@ -1,0 +1,30 @@
+name: wr90_te10
+order: 1
+mesh: wr90_te10.mesh
+materials:
+  - {attribute: 1, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: aperture1, kind: port}
+  - {attribute: 2, name: aperture2, kind: port}
+  - {attribute: 3, name: walls, kind: pec}
+ports:
+  - {name: port1, boundary_attribute: 1}
+  - {name: port2, boundary_attribute: 2}
+frequency:
+  hz: 10.0e9
+solver:
+  formulation: cutoff
+  modes: 1
+  buffer: 5
+  target: 18886.31779941153
+  normalization: field_l2
+checks:
+  scattering:
+    s11_max: 0.05
+    s22_max: 0.05
+    s21_min: 0.95
+    s21_max: 1.05
+    s12_min: 0.95
+    s12_max: 1.05
+    power_abs_tol: 0.05
+    phase_tol: 0.20

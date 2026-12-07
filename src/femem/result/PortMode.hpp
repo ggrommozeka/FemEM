@@ -168,16 +168,16 @@ class Result
 		return spectrum ? &*spectrum : nullptr;
 	}
 
-	/*! \brief Driven field, or null in this version. */
+	/*! \brief Driven field of the last column, or null. */
 	const DrivenSolution *Driven() const
 	{
-		return nullptr;
+		return driven ? &*driven : nullptr;
 	}
 
-	/*! \brief Scattering matrix, or null in this version. */
+	/*! \brief Scattering matrix, or null when only a port was solved. */
 	const Scattering *S() const
 	{
-		return nullptr;
+		return scattering ? &*scattering : nullptr;
 	}
 
 	/*! \brief Replace the port spectrum. */
@@ -186,9 +186,23 @@ class Result
 		spectrum = std::move(value);
 	}
 
+	/*! \brief Replace the driven field. */
+	void SetDriven(DrivenSolution value)
+	{
+		driven = std::move(value);
+	}
+
+	/*! \brief Replace the scattering matrix. */
+	void SetScattering(Scattering value)
+	{
+		scattering = std::move(value);
+	}
+
 	private:
 
 	std::optional<PortSpectrum> spectrum; //!< owned spectrum
+	std::optional<DrivenSolution> driven; //!< last driven column
+	std::optional<Scattering> scattering; //!< two-port matrix when computed
 };
 
 /*****************************************************************************/

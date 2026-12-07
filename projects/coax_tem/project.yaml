@@ -1,0 +1,46 @@
+name: coax_tem
+order: 2
+mesh: coax_tem.mesh
+materials:
+  - {attribute: 1, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: inner_wall, kind: pec}
+  - {attribute: 2, name: outer_wall, kind: pec}
+  - {attribute: 10, name: aperture1, kind: port}
+  - {attribute: 11, name: aperture2, kind: port}
+conductors:
+  - {name: inner, reference: outer, boundary_attributes: [1]}
+  - {name: outer, boundary_attributes: [2]}
+terminals:
+  - name: signal
+    conductor: inner
+    voltage: {from: inner, to: outer}
+ports:
+  - {name: port1, boundary_attribute: 10}
+  - {name: port2, boundary_attribute: 11}
+frequency:
+  hz: 2.0e9
+solver:
+  formulation: mixed
+  modes: 2
+  buffer: 6
+  beta_guess: 41.91690043903363
+  normalization: field_l2
+checks:
+  ports:
+    - port: port1
+      alpha_over_beta_max: 0.001
+      coax:
+        inner_radius: 0.001
+        outer_radius: 0.002718281828459045
+        z_rel_tol: 0.01
+        beta_rel_tol: 1.0e-3
+  scattering:
+    s11_max: 0.05
+    s22_max: 0.05
+    s21_min: 0.95
+    s21_max: 1.05
+    s12_min: 0.95
+    s12_max: 1.05
+    power_abs_tol: 0.05
+    phase_tol: 0.20

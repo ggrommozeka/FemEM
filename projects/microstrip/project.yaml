@@ -1,0 +1,47 @@
+name: microstrip
+order: 2
+mesh: microstrip.mesh
+materials:
+  - {attribute: 1, name: substrate, epsilon_r: 9.9}
+  - {attribute: 2, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: strip_lower, kind: pec}
+  - {attribute: 2, name: strip_upper, kind: pec}
+  - {attribute: 3, name: shield_wall, kind: pec}
+  - {attribute: 10, name: aperture1, kind: port}
+  - {attribute: 11, name: aperture2, kind: port}
+conductors:
+  - {name: strip, reference: shield, boundary_attributes: [1, 2]}
+  - {name: shield, boundary_attributes: [3]}
+terminals:
+  - name: signal
+    conductor: strip
+ports:
+  - {name: port1, boundary_attribute: 10}
+  - {name: port2, boundary_attribute: 11}
+frequency:
+  hz: 2.0e9
+solver:
+  formulation: mixed
+  modes: 1
+  buffer: 5
+  beta_guess: 108.16722170279765
+  normalization: field_l2
+checks:
+  ports:
+    - port: port1
+      eps_eff: 6.659061527217927
+      eps_eff_rel_tol: 0.02
+      zpi: 50.02267891306906
+      zpi_rel_tol: 0.02
+      zpi_im_rel_tol: 0.02
+      alpha_over_beta_max: 0.001
+  scattering:
+    s11_max: 0.05
+    s22_max: 0.05
+    s21_min: 0.95
+    s21_max: 1.05
+    s12_min: 0.95
+    s12_max: 1.05
+    power_abs_tol: 0.08
+    phase_tol: 0.20

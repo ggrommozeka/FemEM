@@ -1,0 +1,37 @@
+name: tm11
+order: 2
+mesh: tm11.mesh
+materials:
+  - {attribute: 1, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 3, name: walls, kind: pec}
+  - {attribute: 10, name: aperture1, kind: port}
+  - {attribute: 11, name: aperture2, kind: port}
+ports:
+  - {name: port1, boundary_attribute: 10}
+  - {name: port2, boundary_attribute: 11}
+frequency:
+  hz: 20.0e9
+solver:
+  formulation: mixed
+  modes: 4
+  buffer: 8
+  target: -61204.35258265342
+  normalization: field_l2
+checks:
+  tm11:
+    a: 0.02286
+    b: 0.01016
+    residual_tol: 0.05
+    beta_rel_tol: 0.001
+    kc2_rel_tol: 0.005
+    samples: 5
+  scattering:
+    s11_max: 0.05
+    s22_max: 0.05
+    s21_min: 0.95
+    s21_max: 1.05
+    s12_min: 0.95
+    s12_max: 1.05
+    power_abs_tol: 0.05
+    phase_tol: 0.20

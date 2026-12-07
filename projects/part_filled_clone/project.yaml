@@ -1,0 +1,50 @@
+name: part_filled_clone
+order: 3
+mesh: part_filled_clone.mesh
+materials:
+  - {attribute: 1, name: slab, epsilon_r: 2.45}
+  - {attribute: 2, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: aperture1, kind: port}
+  - {attribute: 2, name: aperture2, kind: port}
+  - {attribute: 3, name: walls, kind: pec}
+ports:
+  - {name: port1, boundary_attribute: 1}
+  - {name: port2, boundary_attribute: 2}
+frequency:
+  list_hz: [9.0e9, 10.0e9]
+solver:
+  formulation: mixed
+  modes: 5
+  buffer: 10
+  beta_guess: 173.69995727472985
+  normalization: field_l2
+  legacy_scale: true
+checks:
+  ports:
+    - port: port1
+      mode: 0
+      alpha_abs_max: 1.0
+      require_materials: [1, 2]
+      field_ratio: 0.6710688658402039
+      field_ratio_tol: 0.15
+      field_a: [-0.001, -0.0015, -0.002]
+      field_b: [-0.006, -0.0025, -0.002]
+  scattering:
+    s11_max: 0.06
+    s22_max: 0.06
+    s21_min: 0.92
+    s21_max: 1.08
+    s12_min: 0.92
+    s12_max: 1.08
+    power_abs_tol: 0.13
+    phase_tol: 0.20
+  frequencies:
+    - hz: 9.0e9
+      beta_guess: 173.69995727472985
+      beta_over_k0: 0.92086938922494
+      beta_over_k0_tol: 0.04
+    - hz: 10.0e9
+      beta_guess: 210.85765875552514
+      beta_over_k0: 1.00607466939121
+      beta_over_k0_tol: 0.04

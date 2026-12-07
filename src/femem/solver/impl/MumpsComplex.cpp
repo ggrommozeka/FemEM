@@ -100,4 +100,67 @@ void MumpsComplex::Solve
 
 /*****************************************************************************/
 
+void MumpsComplex::SolveBlocked
+(
+	mfem::HypreParMatrix &blocked,
+	const mfem::Vector &right_hand,
+	mfem::Vector &solution
+) const
+{
+	const int local = blocked.GetNumRows();
+	const MPI_Comm comm = blocked.GetComm();
+	auto petsc = mfem::PetscParMatrix(&blocked);
+
+	Vec right = nullptr;
+	Vec answer = nullptr;
+	VecCreateMPI(comm, local, PETSC_DECIDE, &right);
+	VecCreateMPI(comm, local, PETSC_DECIDE, &answer);
+	VecSet(answer, 0.0);
+	{
+		PetscScalar *values = nullptr;
+		VecGetArray(right, &values);
+		const double *data = right_hand.GetData();
+		for (int index = 0; index < local; ++index)
+		{
+			values[index] = data[index];
+		}
+		VecRestoreArray(right, &values);
+	}
+
+	KSP ksp = nullptr;
+	KSPCreate(comm, &ksp);
+	KSPSetOperators(ksp, petsc, petsc);
+	KSPSetType(ksp, KSPPREONLY);
+	PC preconditioner = nullptr;
+	KSPGetPC(ksp, &preconditioner);
+	PCSetType(preconditioner, PCLU);
+	PCFactorSetMatSolverType(preconditioner, MATSOLVERMUMPS);
+	KSPSetFromOptions(ksp);
+	KSPSolve(ksp, right, answer);
+
+	KSPConvergedReason reason = KSP_CONVERGED_ITERATING;
+	KSPGetConvergedReason(ksp, &reason);
+	{
+		PetscScalar *values = nullptr;
+		VecGetArray(answer, &values);
+		solution.SetSize(local);
+		for (int index = 0; index < local; ++index)
+		{
+			solution(index) = PetscRealPart(values[index]);
+		}
+		VecRestoreArray(answer, &values);
+	}
+	KSPDestroy(&ksp);
+	VecDestroy(&answer);
+	VecDestroy(&right);
+	if (reason < 0)
+	{
+		throw std::runtime_error("MUMPS did not factor the driven system");
+	}
+}
+
+/*****************************************************************************/
+
+/*****************************************************************************/
+
 } // namespace femem::solver

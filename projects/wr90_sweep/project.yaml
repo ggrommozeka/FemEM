@@ -1,0 +1,34 @@
+name: wr90_sweep
+order: 1
+mesh: wr90_sweep.mesh
+materials:
+  - {attribute: 1, name: air, epsilon_r: 1.0}
+boundaries:
+  - {attribute: 1, name: aperture1, kind: port}
+  - {attribute: 2, name: aperture2, kind: port}
+  - {attribute: 3, name: walls, kind: pec}
+ports:
+  - {name: port1, boundary_attribute: 1}
+  - {name: port2, boundary_attribute: 2}
+frequency:
+  start_hz: 6.0e9
+  stop_hz: 15.0e9
+  step_hz: 0.25e9
+solver:
+  formulation: cutoff
+  modes: 1
+  buffer: 5
+  target: 18886.31779941153
+  normalization: field_l2
+checks:
+  scattering:
+    above_hz: 8.0e9
+    s21_min: 0.95
+    s21_max: 1.05
+    power_abs_tol: 0.05
+    power_max: 1.05
+    phase_tol_separated: 0.15
+    sheet_separation: 1.0
+    below_cutoff:
+      s21_decay_tol: 0.03
+      s11_max: 0.15
