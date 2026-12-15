@@ -422,6 +422,24 @@ def build_scalapack(ctx, package: Package) -> None:
     cmake_build_install(ctx, build)
 
 
+def _patch_hypre_ffs(source: Path) -> None:
+    """Use the GCC builtin so consumers of the installed header compile.
+
+    first_lsb_bit_indx calls ffs() with no declaration. GCC 14 treats that
+    as an error. Forcing strings.h while building HYPRE does not help PETSc,
+    which includes the installed header on its own command line.
+    """
+    header = source / "utilities" / "_hypre_utilities.h"
+    text = header.read_text(encoding="utf-8")
+    old = "   pos = ffs((hypre_int) x);"
+    new = "   pos = __builtin_ffs((hypre_int) x);"
+    if old not in text:
+        if new in text:
+            return
+        raise SystemExit(f"HYPRE ffs() call not found in {header}")
+    header.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
 def build_hypre(ctx, package: Package) -> None:
     source = ctx.source(package) / "src"
     # The tarball ships a Makefile that cannot distclean until configure
@@ -438,10 +456,8 @@ def build_hypre(ctx, package: Package) -> None:
     if ctx.platform == "msys2":
         triplet = "x86_64-w64-mingw32"
         host_flags = [f"--build={triplet}", f"--host={triplet}"]
-        # GCC 14 errors on the implicit ffs() in HYPRE's bit helper. MinGW
-        # declares it in strings.h; the builtin is what the non-MSVC branch uses.
-        flags = "-O2 -include strings.h -Wno-error=implicit-function-declaration"
-        extra = [f"CFLAGS={flags}", f"CXXFLAGS={flags}"]
+        _patch_hypre_ffs(source)
+        extra = ["CFLAGS=-O2", "CXXFLAGS=-O2"]
     ctx.run(
         [
             "./configure",
