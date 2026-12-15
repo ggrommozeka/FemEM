@@ -501,12 +501,17 @@ def build_mumps(ctx, package: Package) -> None:
     # PORD only. PETSc is given METIS and ParMETIS itself. gemmt is off
     # because the probe is optional and fails closed on some OpenBLAS builds.
     lapack_include: list[str] = []
+    fortran_flags = "-fallow-argument-mismatch"
     if ctx.platform == "msys2":
         # The superbuild's FindLAPACK looks for openblas_config.h directly
         # under include/. On UCRT64 that header is in include/openblas, so
         # the imported target is left with LAPACK_INCLUDE_DIR-NOTFOUND.
         _patch_mumps_openblas_includes(source)
         lapack_include = [f"-DLAPACK_INCLUDE_DIR={_msys2_openblas_include(ctx)}"]
+        # gfortran rejects INCLUDE 'mpif.h' inside a module when the
+        # declarations come from MS-MPI (dllimport visibility). The MSYS2
+        # package builds the parallel library with the MPI module instead.
+        fortran_flags += " -fallow-invalid-boz -DMUMPS_PREFER_MPI_MODULE"
     cmake_configure(
         ctx,
         source,
@@ -528,11 +533,46 @@ def build_mumps(ctx, package: Package) -> None:
             "-DBUILD_COMPLEX16=ON",
             f"-DCMAKE_C_COMPILER={ctx.tool('mpicc')}",
             f"-DCMAKE_Fortran_COMPILER={ctx.tool('mpifort')}",
-            "-DCMAKE_Fortran_FLAGS=-fallow-argument-mismatch",
+            f"-DCMAKE_Fortran_FLAGS={fortran_flags}",
             f"-DSCALAPACK_ROOT={ctx.dep_prefix('scalapack')}",
         ],
     )
+    if ctx.platform == "msys2":
+        _patch_mumps_msmpi_modules(source / "mumps" / "5.7.3")
     cmake_build_install(ctx, build)
+
+
+def _patch_mumps_msmpi_modules(mumps_src: Path) -> None:
+    """Use the MPI module inside the parallel analysis modules.
+
+    MUMPS 5.7.3 INCLUDE's mpif.h at module scope. With MS-MPI that makes
+    gfortran fail at END MODULE on dllimport visibility of MPI_IN_PLACE and
+    the other predefined handles. This is the same edit as MSYS2's
+    0004-mpi-module.patch, applied to the 5.7.3 sources the superbuild
+    downloads during configure. The explicit MPI interfaces also reject
+    the `(1)` array slices those calls used with mpif.h.
+    """
+    src = mumps_src / "src"
+    if not src.is_dir():
+        raise SystemExit(f"MUMPS sources were not downloaded into {mumps_src}")
+    include = "      INCLUDE 'mpif.h'\n"
+    use_mpi = (
+        "#if defined(MUMPS_PREFER_MPI_MODULE)\n"
+        "      USE MPI\n"
+        "#else\n"
+        "      INCLUDE 'mpif.h'\n"
+        "#endif\n"
+    )
+    scatter_old = "CALL MPI_REDUCE_SCATTER ( SIPES(1,1), LENG(1), RDISPL(1),"
+    scatter_new = "CALL MPI_REDUCE_SCATTER ( SIPES(1,1), LENG(1), RDISPL,"
+    for name in ("sana_aux_par.F", "dana_aux_par.F", "cana_aux_par.F", "zana_aux_par.F"):
+        path = src / name
+        text = path.read_text()
+        if include in text and "USE MPI" not in text:
+            text = text.replace(include, use_mpi, 1)
+        text = text.replace("RCVCNTS(1), FIRST(1)", "RCVCNTS, FIRST")
+        text = text.replace(scatter_old, scatter_new)
+        path.write_text(text)
 
 
 def _petsc_common(ctx) -> list[str]:
