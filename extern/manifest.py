@@ -461,11 +461,52 @@ def build_hypre(ctx, package: Package) -> None:
     ctx.run(["make", "install"], cwd=source, link_rpath=ctx.shared)
 
 
+def _msys2_openblas_include(ctx) -> Path:
+    """MSYS2 installs OpenBLAS headers in include/openblas, not include/."""
+    root = ctx.mingw
+    nested = root / "include" / "openblas"
+    if (nested / "openblas_config.h").is_file() or (nested / "cblas.h").is_file():
+        return nested
+    return nested
+
+
+def _patch_mumps_openblas_includes(source: Path) -> None:
+    """Teach the superbuild finder about include/openblas.
+
+    FindLAPACK unsets LAPACK_INCLUDE_DIR and then searches only include/.
+    A -D on the command line is not enough if that search overwrites it.
+    """
+    finder = source / "cmake" / "FindLAPACK.cmake"
+    text = finder.read_text()
+    old = (
+        "find_path(LAPACK_INCLUDE_DIR\n"
+        "NAMES openblas_config.h cblas-openblas.h\n"
+        "DOC \"OpenBLAS include directory\"\n"
+        ")"
+    )
+    new = (
+        "find_path(LAPACK_INCLUDE_DIR\n"
+        "NAMES openblas_config.h cblas-openblas.h\n"
+        "PATH_SUFFIXES openblas\n"
+        "DOC \"OpenBLAS include directory\"\n"
+        ")"
+    )
+    if old in text:
+        finder.write_text(text.replace(old, new, 1))
+
+
 def build_mumps(ctx, package: Package) -> None:
     source = ctx.source(package)
     build = ctx.build_root / package.name
     # PORD only. PETSc is given METIS and ParMETIS itself. gemmt is off
     # because the probe is optional and fails closed on some OpenBLAS builds.
+    lapack_include: list[str] = []
+    if ctx.platform == "msys2":
+        # The superbuild's FindLAPACK looks for openblas_config.h directly
+        # under include/. On UCRT64 that header is in include/openblas, so
+        # the imported target is left with LAPACK_INCLUDE_DIR-NOTFOUND.
+        _patch_mumps_openblas_includes(source)
+        lapack_include = [f"-DLAPACK_INCLUDE_DIR={_msys2_openblas_include(ctx)}"]
     cmake_configure(
         ctx,
         source,
@@ -480,6 +521,7 @@ def build_mumps(ctx, package: Package) -> None:
             "-Dgemmt=OFF",
             "-Dopenmp=OFF",
             "-DLAPACK_VENDOR=OpenBLAS",
+            *lapack_include,
             "-DBUILD_SINGLE=ON",
             "-DBUILD_DOUBLE=ON",
             "-DBUILD_COMPLEX=ON",
