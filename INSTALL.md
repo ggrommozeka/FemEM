@@ -95,6 +95,8 @@ current UCRT64 GCC rejects HYPRE's undeclared `ffs`. MUMPS is pointed at
 `include/openblas`, which is where the UCRT64 OpenBLAS headers live, and
 its parallel analysis modules use the MPI module instead of `mpif.h`
 because gfortran rejects MS-MPI's `dllimport` handles inside a module.
+PETSc and SLEPc are configured with `/usr/bin/python3` (MSYS Python);
+UCRT64's `python3` on `PATH` is MinGW CPython, which PETSc rejects.
 PETSc and MFEM are static. OpenBLAS and MS-MPI stay DLLs, which the UCRT64
 shell already puts on `PATH`. Launching the same executable from `cmd.exe`
 needs `C:\msys64\ucrt64\bin` on `PATH`.

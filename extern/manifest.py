@@ -575,9 +575,16 @@ def _patch_mumps_msmpi_modules(mumps_src: Path) -> None:
         path.write_text(text)
 
 
+def _configure_python() -> str:
+    """PETSc and SLEPc refuse MinGW CPython and ask for MSYS Python."""
+    if sys.platform == "win32":
+        return "/usr/bin/python3"
+    return sys.executable
+
+
 def _petsc_common(ctx) -> list[str]:
     return [
-        sys.executable,
+        _configure_python(),
         "./configure",
         f"--prefix={ctx.prefix}",
         "--with-scalar-type=real",
@@ -646,7 +653,7 @@ def build_slepc(ctx, package: Package) -> None:
     source = ctx.source(package)
     # Installed PETSc has no PETSC_ARCH. An inherited arch breaks configure.
     ctx.run(
-        [sys.executable, "./configure", f"--prefix={ctx.prefix}"],
+        [_configure_python(), "./configure", f"--prefix={ctx.prefix}"],
         cwd=source,
         extra_env={"PETSC_DIR": str(ctx.prefix)},
         unset=("PETSC_ARCH",),
