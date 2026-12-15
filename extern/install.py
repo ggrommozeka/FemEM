@@ -160,8 +160,12 @@ class Context:
             bash = shutil.which("bash")
             if bash is None:
                 raise SystemExit("bash was not found. Run this from an MSYS2 UCRT64 or MINGW64 shell.")
+            # A login shell sources /etc/profile, which is what turns MSYSTEM
+            # into a MinGW uname and MSYSTEM_CHOST. A plain bash -c stays in
+            # the MSYS environment and HYPRE's config.sub then rejects the host.
+            prefix_bin = shlex.quote(self.to_posix(str(self.prefix / "bin")))
             script = " ".join(shlex.quote(self._posix_argument(part)) for part in argv)
-            argv = [bash, "-c", script]
+            argv = [bash, "-lc", f"export PATH={prefix_bin}:\"$PATH\"; {script}"]
         try:
             result = subprocess.run(
                 argv,

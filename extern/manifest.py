@@ -429,9 +429,18 @@ def build_hypre(ctx, package: Package) -> None:
     if (source / "config" / "Makefile.config").exists():
         ctx.run(["make", "distclean"], cwd=source, check=False)
     shared = "--enable-shared" if ctx.shared else "--disable-shared"
+    # MSYS2's config.site sets build_alias from MSYSTEM_CHOST. When that
+    # variable is empty, HYPRE's configure dies with
+    # "invalid value of canonical host". PETSc works around the same error
+    # by passing an explicit host. The MinGW triplet matches UCRT64/MINGW64.
+    host_flags: list[str] = []
+    if ctx.platform == "msys2":
+        triplet = "x86_64-w64-mingw32"
+        host_flags = [f"--build={triplet}", f"--host={triplet}"]
     ctx.run(
         [
             "./configure",
+            *host_flags,
             f"--prefix={ctx.prefix}",
             f"--libdir={ctx.prefix / 'lib'}",
             "--disable-fortran",
