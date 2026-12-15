@@ -129,6 +129,11 @@ set(FEMEM_SOURCES
     src/femem/post/impl/Exporter.cpp
 )
 
+# MinGW g++ -std=c++20 defines __STRICT_ANSI__, which hides M_PI.
+if(MINGW)
+    add_compile_definitions(_USE_MATH_DEFINES)
+endif()
+
 add_library(femem STATIC ${FEMEM_SOURCES})
 
 target_include_directories(femem PUBLIC "${CMAKE_SOURCE_DIR}/src")
