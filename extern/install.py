@@ -95,17 +95,51 @@ class Context:
                 candidate = path / relative
                 if candidate.is_dir():
                     pkg_dirs.append(str(candidate))
+        path_sep = ":" if sys.platform == "win32" else os.pathsep
+        if sys.platform == "win32":
+            pkg_dirs = [self.to_posix(path) for path in pkg_dirs]
         if pkg_dirs:
             current = env.get("PKG_CONFIG_PATH", "")
-            env["PKG_CONFIG_PATH"] = os.pathsep.join([*pkg_dirs, current]) if current else os.pathsep.join(pkg_dirs)
-        lib = str(self.prefix / "lib")
-        env["LD_LIBRARY_PATH"] = lib + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+            joined = path_sep.join(pkg_dirs)
+            env["PKG_CONFIG_PATH"] = path_sep.join([joined, current]) if current else joined
+        lib = self.to_posix(str(self.prefix / "lib")) if sys.platform == "win32" else str(self.prefix / "lib")
+        env["LD_LIBRARY_PATH"] = lib + path_sep + env.get("LD_LIBRARY_PATH", "")
         if link_rpath and self.platform == "linux":
             flag = f"-Wl,-rpath,{lib} -Wl,--disable-new-dtags"
             env["LDFLAGS"] = (flag + " " + env.get("LDFLAGS", "")).strip()
         if extra:
+            if sys.platform == "win32":
+                extra = {key: self.to_posix(value) for key, value in extra.items()}
             env.update(extra)
         return env
+
+    @staticmethod
+    def _is_windows_path(value: str) -> bool:
+        return len(value) >= 2 and value[0].isalpha() and value[1] == ":" or "\\" in value
+
+    def to_posix(self, value: str) -> str:
+        """MSYS paths for a native Windows Python. Linux paths are unchanged."""
+        if sys.platform != "win32" or not self._is_windows_path(value):
+            return value
+        cygpath = shutil.which("cygpath")
+        if cygpath:
+            result = subprocess.run(
+                [cygpath, "-u", value],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        return value.replace("\\", "/")
+
+    def _posix_argument(self, part: str) -> str:
+        if sys.platform != "win32" or "=" not in part:
+            return self.to_posix(part)
+        key, value = part.split("=", 1)
+        if self._is_windows_path(value):
+            return f"{key}={self.to_posix(value)}"
+        return part
 
     def run(
         self,
@@ -117,23 +151,37 @@ class Context:
         link_rpath: bool = False,
         check: bool = True,
     ) -> int:
-        printable = " ".join(shlex.quote(str(part)) for part in cmd)
+        argv = [str(part) for part in cmd]
+        printable = " ".join(shlex.quote(part) for part in argv)
         print(f"  $ {printable}", flush=True)
-        result = subprocess.run(
-            [str(part) for part in cmd],
-            cwd=None if cwd is None else str(cwd),
-            env=self.environ(link_rpath=link_rpath, extra=extra_env, unset=unset),
-            check=False,
-        )
+        # UCRT64's python3 is MinGW CPython. CreateProcess cannot run a shell
+        # script such as ./configure, so hand the command to bash.
+        if sys.platform == "win32":
+            bash = shutil.which("bash")
+            if bash is None:
+                raise SystemExit("bash was not found. Run this from an MSYS2 UCRT64 or MINGW64 shell.")
+            script = " ".join(shlex.quote(self._posix_argument(part)) for part in argv)
+            argv = [bash, "-c", script]
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=None if cwd is None else str(cwd),
+                env=self.environ(link_rpath=link_rpath, extra=extra_env, unset=unset),
+                check=False,
+            )
+        except OSError as error:
+            raise SystemExit(f"Could not run {printable}: {error}") from error
         if check and result.returncode != 0:
             raise SystemExit(f"Command failed with exit code {result.returncode}: {printable}")
         return result.returncode
 
     def tool(self, name: str) -> str:
+        suffixes = ("", ".exe") if sys.platform == "win32" else ("",)
         for path in self.search_prefixes:
-            candidate = path / "bin" / name
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
+            for suffix in suffixes:
+                candidate = path / "bin" / f"{name}{suffix}"
+                if candidate.is_file():
+                    return str(candidate)
         found = shutil.which(name)
         if found:
             return found

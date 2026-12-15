@@ -424,7 +424,9 @@ def build_scalapack(ctx, package: Package) -> None:
 
 def build_hypre(ctx, package: Package) -> None:
     source = ctx.source(package) / "src"
-    if (source / "Makefile").exists():
+    # The tarball ships a Makefile that cannot distclean until configure
+    # has written config/Makefile.config.
+    if (source / "config" / "Makefile.config").exists():
         ctx.run(["make", "distclean"], cwd=source, check=False)
     shared = "--enable-shared" if ctx.shared else "--disable-shared"
     ctx.run(
