@@ -27,6 +27,7 @@ pacman -S --needed --noconfirm \
     diffutils \
     pkgconf \
     "${prefix}-toolchain" \
+    "${prefix}-gcc-fortran" \
     "${prefix}-cmake" \
     "${prefix}-ninja" \
     "${prefix}-pkgconf" \

@@ -25,13 +25,20 @@ jobs:
             pkg-config \
             python3
       - uses: actions/checkout@v4
-      - name: Cache dependency prefix
-        uses: actions/cache@v4
+      - name: Restore dependency prefix
+        id: deps-cache
+        uses: actions/cache/restore@v4
         with:
           path: extern/prefix
           key: femem-deps-v1-${{ hashFiles('extern/manifest.py', 'extern/install.py') }}
       - name: Build dependencies
         run: python3 extern/install.py --prefix "$GITHUB_WORKSPACE/extern/prefix"
+      - name: Save dependency prefix
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: extern/prefix
+          key: femem-deps-v1-${{ hashFiles('extern/manifest.py', 'extern/install.py') }}
       - name: Configure
         run: cmake --preset linux
       - name: Build
@@ -58,6 +65,7 @@ jobs:
             patch
             diffutils
             mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-gcc-fortran
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
@@ -68,13 +76,20 @@ jobs:
             mingw-w64-ucrt-x86_64-msmpi
             mingw-w64-ucrt-x86_64-yaml-cpp
             mingw-w64-ucrt-x86_64-gtest
-      - name: Cache dependency prefix
-        uses: actions/cache@v4
+      - name: Restore dependency prefix
+        id: deps-cache
+        uses: actions/cache/restore@v4
         with:
           path: extern/prefix
           key: femem-deps-msys2-v1-${{ hashFiles('extern/manifest.py', 'extern/install.py') }}
       - name: Build HYPRE, MUMPS, PETSc, SLEPc, and MFEM
         run: python3 extern/install.py --platform msys2 --prefix "$PWD/extern/prefix"
+      - name: Save dependency prefix
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: extern/prefix
+          key: femem-deps-msys2-v1-${{ hashFiles('extern/manifest.py', 'extern/install.py') }}
       - name: Configure, build, and test
         run: |
           cmake --preset msys2

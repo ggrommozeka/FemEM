@@ -331,9 +331,7 @@ def extract(archive: Path, sources: Path, src_name: str) -> None:
 
 
 def require_tools(platform: str) -> None:
-    required = ["gcc", "g++", "gfortran", "cmake", "make", "python3"]
-    if platform == "linux":
-        required.append("ninja")
+    required = ["gcc", "g++", "gfortran", "cmake", "make", "ninja", "python3"]
     missing = [name for name in required if shutil.which(name) is None]
     if platform == "linux" and shutil.which("pkg-config") is None:
         missing.append("pkg-config")
@@ -343,6 +341,7 @@ def require_tools(platform: str) -> None:
             + ", ".join(missing)
             + "\nLinux: sudo apt-get install build-essential gfortran cmake ninja-build pkg-config python3 ca-certificates"
             + "\nMSYS2: run extern/msys2-setup.sh from a UCRT64 or MINGW64 shell."
+            + " The toolchain group does not install gfortran; the script also installs gcc-fortran."
         )
 
 

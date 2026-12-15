@@ -34,6 +34,8 @@ because the library drop contains `zmumps` and `cmumps` alongside `dmumps`.
 The presets compile with `gcc`, `g++`, and `gfortran`, the same compilers
 the dependencies were built with.
 
+Debian 12's g++ 12 is enough. The sources do not use `<format>`, which that library does not ship.
+
 Packages on a clean Debian or Ubuntu machine:
 
 ```bash
@@ -82,7 +84,8 @@ ctest --preset msys2 --output-on-failure
 
 The script installs, with pacman:
 
-`toolchain`, `cmake`, `ninja`, `pkgconf`, `openblas`, `metis`, `parmetis`,
+`toolchain`, `gcc-fortran` (the toolchain group does not install `gfortran`),
+`cmake`, `ninja`, `pkgconf`, `openblas`, `metis`, `parmetis`,
 `scalapack`, `msmpi`, `yaml-cpp`, `gtest`
 
 and builds HYPRE, MUMPS, PETSc, SLEPc, and MFEM into `extern/prefix`.
