@@ -434,9 +434,14 @@ def build_hypre(ctx, package: Package) -> None:
     # "invalid value of canonical host". PETSc works around the same error
     # by passing an explicit host. The MinGW triplet matches UCRT64/MINGW64.
     host_flags: list[str] = []
+    extra: list[str] = []
     if ctx.platform == "msys2":
         triplet = "x86_64-w64-mingw32"
         host_flags = [f"--build={triplet}", f"--host={triplet}"]
+        # GCC 14 errors on the implicit ffs() in HYPRE's bit helper. MinGW
+        # declares it in strings.h; the builtin is what the non-MSVC branch uses.
+        flags = "-O2 -include strings.h -Wno-error=implicit-function-declaration"
+        extra = [f"CFLAGS={flags}", f"CXXFLAGS={flags}"]
     ctx.run(
         [
             "./configure",
@@ -447,6 +452,7 @@ def build_hypre(ctx, package: Package) -> None:
             shared,
             f"CC={ctx.tool('mpicc')}",
             f"CXX={ctx.tool('mpicxx')}",
+            *extra,
         ],
         cwd=source,
         link_rpath=ctx.shared,

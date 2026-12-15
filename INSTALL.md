@@ -89,6 +89,9 @@ The script installs, with pacman:
 `scalapack`, `msmpi`, `yaml-cpp`, `gtest`
 
 and builds HYPRE, MUMPS, PETSc, SLEPc, and MFEM into `extern/prefix`.
+HYPRE is configured as `x86_64-w64-mingw32` and compiled with `strings.h`
+forced in, because MSYS2's `config.site` leaves the host triplet empty and
+current UCRT64 GCC rejects HYPRE's undeclared `ffs`.
 PETSc and MFEM are static. OpenBLAS and MS-MPI stay DLLs, which the UCRT64
 shell already puts on `PATH`. Launching the same executable from `cmd.exe`
 needs `C:\msys64\ucrt64\bin` on `PATH`.
