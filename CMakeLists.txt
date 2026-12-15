@@ -1,184 +1,115 @@
-cmake_minimum_required(VERSION 3.5...3.28)
+cmake_minimum_required(VERSION 3.21)
 
-project(MFEM_GTest_Example LANGUAGES C CXX)
+project(FemEM LANGUAGES C CXX Fortran)
 
-set(CMAKE_CXX_STANDARD          20)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS        OFF)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/install" CACHE PATH "" FORCE)
 endif()
 
-set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
-set(CMAKE_BUILD_WITH_INSTALL_RPATH FALSE)
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+
+# One prefix (or a short list) locates every dependency. On MSYS2 the
+# UCRT64/MINGW64 prefix holds the pacman libraries and is added when the
+# caller did not already pass it.
+if(MINGW AND DEFINED ENV{MINGW_PREFIX})
+    list(FIND CMAKE_PREFIX_PATH "$ENV{MINGW_PREFIX}" _femem_mingw_index)
+    if(_femem_mingw_index LESS 0)
+        list(APPEND CMAKE_PREFIX_PATH "$ENV{MINGW_PREFIX}")
+    endif()
+endif()
+
+# FindMPI looks at MPI_HOME before CMAKE_PREFIX_PATH. Point it at the first
+# prefix that actually contains mpicc so a user does not export MPI_HOME.
+if(NOT DEFINED ENV{MPI_HOME})
+    foreach(_femem_prefix IN LISTS CMAKE_PREFIX_PATH)
+        if(EXISTS "${_femem_prefix}/bin/mpicc")
+            set(ENV{MPI_HOME} "${_femem_prefix}")
+            break()
+        endif()
+    endforeach()
+endif()
+
+# pkg-config modules (PETSc, SLEPc) are resolved from the same prefixes.
+set(_femem_pkg_dirs "")
+foreach(_femem_prefix IN LISTS CMAKE_PREFIX_PATH)
+    foreach(_femem_pkg IN ITEMS lib/pkgconfig lib64/pkgconfig share/pkgconfig)
+        if(EXISTS "${_femem_prefix}/${_femem_pkg}")
+            list(APPEND _femem_pkg_dirs "${_femem_prefix}/${_femem_pkg}")
+        endif()
+    endforeach()
+endforeach()
+if(_femem_pkg_dirs)
+    list(JOIN _femem_pkg_dirs ":" _femem_pkg_joined)
+    set(ENV{PKG_CONFIG_PATH} "${_femem_pkg_joined}:$ENV{PKG_CONFIG_PATH}")
+endif()
+
+# Every dependency shared library lives in one lib directory, and each of
+# those libraries records that directory in its own RUNPATH. The executables
+# record it too, which removes the old copy-and-patch_rpath install step.
+set(_femem_rpath "")
+foreach(_femem_prefix IN LISTS CMAKE_PREFIX_PATH)
+    foreach(_femem_lib IN ITEMS lib lib64)
+        if(EXISTS "${_femem_prefix}/${_femem_lib}")
+            list(APPEND _femem_rpath "${_femem_prefix}/${_femem_lib}")
+        endif()
+    endforeach()
+endforeach()
+if(UNIX AND NOT APPLE AND NOT MINGW AND _femem_rpath)
+    # CMake's own RPATH pass records an empty directory for every plain -l
+    # flag (libm, libgfortran, ...), and ld treats that as the working
+    # directory. Skip it and set the one real directory ourselves.
+    set(CMAKE_SKIP_RPATH TRUE)
+    foreach(_femem_dir IN LISTS _femem_rpath)
+        add_link_options("LINKER:-rpath,${_femem_dir}")
+    endforeach()
+endif()
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
-# ────────────────────────────────────────────────
-# Find GoogleTest
-# ────────────────────────────────────────────────
-message(STATUS "Looking for GoogleTest ...")
+find_package(MPI REQUIRED COMPONENTS C CXX Fortran)
+find_package(PkgConfig REQUIRED)
 
-set(GTest_DIR "" CACHE PATH "Path to the GoogleTest install prefix or cmake config directory")
-
-if(GTest_DIR)
-    find_package(GTest REQUIRED
-        HINTS "${GTest_DIR}"
-              "${GTest_DIR}/lib/cmake/GTest"
-              "${GTest_DIR}/cmake"
-        NO_DEFAULT_PATH
-    )
+# Static PETSc (the MSYS2 recipe) needs the private link line.
+if(MINGW)
+    pkg_check_modules(PETSc REQUIRED petsc)
+    pkg_check_modules(SLEPc REQUIRED slepc)
 else()
-    find_package(GTest REQUIRED)
+    pkg_check_modules(PETSc REQUIRED IMPORTED_TARGET petsc)
+    pkg_check_modules(SLEPc REQUIRED IMPORTED_TARGET slepc)
 endif()
 
-message(STATUS "Found GoogleTest in: ${GTest_DIR}")
+find_package(MUMPS REQUIRED)
+find_package(yaml-cpp CONFIG REQUIRED)
+find_package(GTest CONFIG REQUIRED)
+find_package(MFEM CONFIG REQUIRED)
 
-# ────────────────────────────────────────────────
-# Find MPI
-# ────────────────────────────────────────────────
-message(STATUS "Looking for MPI ...")
-find_package(MPI REQUIRED COMPONENTS C CXX)
-message(STATUS "Found MPI: ${MPI_CXX_FOUND} (C=${MPI_C_FOUND})")
-
-find_package(yaml-cpp REQUIRED)
-
-# ────────────────────────────────────────────────
-# Пути до зависимостей (переопределяются через -D)
-# ────────────────────────────────────────────────
-set(MFEM_PREFIX      "/opt/mfem"       CACHE PATH "Path to MFEM")
-set(MUMPS_PREFIX     "/opt/mumps"      CACHE PATH "Path to MUMPS")
-set(HYPRE_PREFIX     "/opt/hypre"      CACHE PATH "Path to HYPRE")
-set(METIS_PREFIX     "/opt/metis"      CACHE PATH "Path to METIS")
-set(PARMETIS_PREFIX  "/opt/parmetis"   CACHE PATH "Path to ParMETIS")
-set(GKLIB_PREFIX     "/opt/gklib"      CACHE PATH "Path to GKlib")
-set(SCALAPACK_PREFIX "/opt/scalapack"  CACHE PATH "Path to ScaLAPACK")
-set(PETSC_PREFIX     "/opt/petsc"      CACHE PATH "Path to PETSc")
-set(SLEPC_PREFIX     "/opt/slepc"      CACHE PATH "Path to SLEPc")
-set(OPENMPI_PREFIX   "/opt/openmpi"    CACHE PATH "Path to OpenMPI")
-set(OPENBLAS_PREFIX  "/opt/openblas"   CACHE PATH "Path to OpenBLAS")
-
-set(INSTALL_LIB_DIRS
-    ${MFEM_PREFIX}/lib
-    ${HYPRE_PREFIX}/lib
-    ${MUMPS_PREFIX}/lib
-    ${METIS_PREFIX}/lib
-    ${PARMETIS_PREFIX}/lib
-    ${GKLIB_PREFIX}/lib
-    ${PETSC_PREFIX}/lib
-    ${SLEPC_PREFIX}/lib
-    ${SCALAPACK_PREFIX}/lib
-    ${OPENBLAS_PREFIX}/lib
-    ${OPENMPI_PREFIX}/lib
-)
-
-
-# ====================== MFEM_LIBRARY ======================
-add_library(MFEM_LIBRARY INTERFACE)
-
-target_include_directories(MFEM_LIBRARY
-    INTERFACE ${MFEM_PREFIX}/include/
-    INTERFACE ${MFEM_PREFIX}/include/mfem/linalg
-    INTERFACE ${MFEM_PREFIX}/include/mfem/general
-    INTERFACE ${HYPRE_PREFIX}/include
-    INTERFACE ${PETSC_PREFIX}/include
-    INTERFACE ${SLEPC_PREFIX}/include
-)
-
-target_link_directories(MFEM_LIBRARY
-    INTERFACE ${MFEM_PREFIX}/lib
-    INTERFACE ${HYPRE_PREFIX}/lib
-    INTERFACE ${METIS_PREFIX}/lib
-    INTERFACE ${PARMETIS_PREFIX}/lib
-    INTERFACE ${GKLIB_PREFIX}/lib
-    INTERFACE ${PETSC_PREFIX}/lib
-    INTERFACE ${SLEPC_PREFIX}/lib
-)
-
-target_link_libraries(MFEM_LIBRARY INTERFACE
-    libmfem.so
-    -lHYPRE
-    -lparmetis
-    -lmetis
-    -lGKlib
-    -lpetsc
-    -lslepc
-)
-
-# ====================== MUMPS_LIBRARY ======================
-add_library(MUMPS_LIBRARY INTERFACE)
-
-target_include_directories(MUMPS_LIBRARY
-    INTERFACE ${MUMPS_PREFIX}/include
-    INTERFACE ${MUMPS_PREFIX}/lib
-    INTERFACE ${MUMPS_PREFIX}/lib64
-)
-
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_link_directories(MUMPS_LIBRARY
-        INTERFACE ${MUMPS_PREFIX}/lib
-        INTERFACE ${METIS_PREFIX}/lib
-        INTERFACE ${PARMETIS_PREFIX}/lib
-        INTERFACE ${GKLIB_PREFIX}/lib
-        INTERFACE ${SCALAPACK_PREFIX}/lib
-        INTERFACE ${OPENMPI_PREFIX}/lib
-        INTERFACE ${OPENBLAS_PREFIX}/lib
-        INTERFACE /usr/lib
-        INTERFACE /usr/lib/x86_64-linux-gnu
-    )
-
-    target_link_libraries(MUMPS_LIBRARY INTERFACE
-        libdmumps.so libsmumps.so libcmumps.so libzmumps.so
-        libmumps_common.so
-        libmetis.so -lparmetis -lpord -lscalapack
-        -lopenblas -lm -lstdc++ -ldl -lmpi_usempif08
-        -lmpi_usempi_ignore_tkr -lmpi_mpifh -lmpi -lgfortran -lm
-        -lgfortran -lm -lgcc_s -lquadmath -lpthread -lquadmath
-        -lstdc++ -ldl -fopenmp
-    )
+if(TARGET mfem)
+    set(FEMEM_MFEM mfem)
+elseif(TARGET MFEM::mfem)
+    set(FEMEM_MFEM MFEM::mfem)
+else()
+    message(FATAL_ERROR "MFEMConfig did not export an mfem target")
 endif()
 
-# ────────────────────────────────────────────────
-# Debug: вывод всех префиксов
-# ────────────────────────────────────────────────
-message(STATUS "MFEM_PREFIX      = ${MFEM_PREFIX}")
-message(STATUS "MUMPS_PREFIX     = ${MUMPS_PREFIX}")
-message(STATUS "HYPRE_PREFIX     = ${HYPRE_PREFIX}")
-message(STATUS "METIS_PREFIX     = ${METIS_PREFIX}")
-message(STATUS "PARMETIS_PREFIX  = ${PARMETIS_PREFIX}")
-message(STATUS "GKLIB_PREFIX     = ${GKLIB_PREFIX}")
-message(STATUS "SCALAPACK_PREFIX = ${SCALAPACK_PREFIX}")
-message(STATUS "PETSC_PREFIX     = ${PETSC_PREFIX}")
-message(STATUS "SLEPC_PREFIX     = ${SLEPC_PREFIX}")
-message(STATUS "OPENMPI_PREFIX   = ${OPENMPI_PREFIX}")
-message(STATUS "OPENBLAS_PREFIX  = ${OPENBLAS_PREFIX}")
+if(TARGET yaml-cpp::yaml-cpp)
+    set(FEMEM_YAML yaml-cpp::yaml-cpp)
+elseif(TARGET yaml-cpp)
+    set(FEMEM_YAML yaml-cpp)
+else()
+    message(FATAL_ERROR "yaml-cpp did not export a target")
+endif()
 
-set(CMAKE_BUILD_RPATH
-    "${MFEM_PREFIX}/lib"
-    "${HYPRE_PREFIX}/lib"
-    "${METIS_PREFIX}/lib"
-    "${PARMETIS_PREFIX}/lib"
-    "${GKLIB_PREFIX}/lib"
-    "${PETSC_PREFIX}/lib"
-    "${SLEPC_PREFIX}/lib"
-    "${MUMPS_PREFIX}/lib"
-    "${SCALAPACK_PREFIX}/lib"
-    "${OPENBLAS_PREFIX}/lib"
-    "${OPENMPI_PREFIX}/lib"
-)
+# Libraries METIS does not record as NEEDED. Linking them here puts them on
+# the executable so GKlib symbols inside libmetis.so resolve, including when
+# the dynamic loader only honours the executable RPATH.
+foreach(_femem_extra IN ITEMS GKlib metis parmetis HYPRE)
+    find_library(FEMEM_${_femem_extra}_LIBRARY NAMES ${_femem_extra})
+endforeach()
 
-# ────────────────────────────────────────────────
-# Tests: each test is a separate executable, built from its own .cpp
-# file in its own folder. Test folders are grouped by the type of the
-# simulated structure: RectangularWaveguide, CoaxialWaveguide,
-# TEMWaveguide, Microstrip and Coplanar. CoaxialWaveguide and
-# TEMWaveguide are still empty placeholders.
-# Result files (CSV, plots, VTK collections) are written by the tests
-# into the folder where the test source lives (TEST_SOURCE_DIR).
-# Tests are run directly, e.g. ./<test_name>, without mpirun
-# (MPI is initialised in singleton mode inside main()).
-# ────────────────────────────────────────────────
 set(FEMEM_SOURCES
     src/femem/model/impl/AttributeModel.cpp
     src/femem/discretization/impl/NedelecH1.cpp
@@ -200,33 +131,43 @@ set(FEMEM_SOURCES
 
 add_library(femem STATIC ${FEMEM_SOURCES})
 
-target_include_directories(femem
-    PUBLIC
-        ${CMAKE_SOURCE_DIR}/src
-)
+target_include_directories(femem PUBLIC "${CMAKE_SOURCE_DIR}/src")
 
-target_link_libraries(femem
-    PUBLIC
-        MFEM_LIBRARY
-        MUMPS_LIBRARY
-        MPI::MPI_CXX
-        yaml-cpp
-)
+target_link_libraries(femem PUBLIC ${FEMEM_MFEM} MUMPS::MUMPS MPI::MPI_CXX ${FEMEM_YAML})
 
-set(TEST_CPP_SOURCES
-    src/test/femem/gamma_sheet/gamma_sheet.cpp
-    src/test/slau/solve_3x3_system/solve_3x3_system.cpp
-    src/test/slau/eigen_test/eigen_test.cpp
-    src/test/slau/hypre_test/hypre_test.cpp
-)
+if(MINGW)
+    target_include_directories(femem PUBLIC ${PETSc_INCLUDE_DIRS} ${SLEPc_INCLUDE_DIRS})
+    target_compile_options(femem PUBLIC ${PETSc_CFLAGS_OTHER} ${SLEPc_CFLAGS_OTHER})
+    target_link_libraries(femem PUBLIC ${PETSc_STATIC_LINK_LIBRARIES} ${SLEPc_STATIC_LINK_LIBRARIES})
+else()
+    target_link_libraries(femem PUBLIC PkgConfig::PETSc PkgConfig::SLEPc)
+endif()
+
+foreach(_femem_extra IN ITEMS GKlib metis parmetis HYPRE)
+    if(FEMEM_${_femem_extra}_LIBRARY)
+        target_link_libraries(femem PUBLIC "${FEMEM_${_femem_extra}_LIBRARY}")
+    endif()
+endforeach()
+
+enable_testing()
+
+# One BLAS thread. Several OpenBLAS threads inside a single-rank MFEM run
+# change nothing about the tolerances and avoid oversubscription under ctest.
+set(FEMEM_TEST_ENV "OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=1")
 
 add_executable(run_project src/test/project/run_project.cpp)
-target_link_libraries(run_project PRIVATE femem GTest::gtest)
+target_link_libraries(run_project PRIVATE femem)
 target_include_directories(run_project PRIVATE src)
 
 add_executable(export_projects src/tools/export_projects.cpp)
 target_link_libraries(export_projects PRIVATE femem)
 target_include_directories(export_projects PRIVATE src)
+
+install(TARGETS femem run_project export_projects
+    ARCHIVE DESTINATION lib
+    LIBRARY DESTINATION lib
+    RUNTIME DESTINATION bin
+)
 
 set(FEMEM_PROJECTS
     wr90_te10
@@ -245,9 +186,22 @@ foreach(_project IN LISTS FEMEM_PROJECTS)
         NAME project_${_project}
         COMMAND run_project "${CMAKE_SOURCE_DIR}/projects/${_project}/project.yaml"
     )
+    set_tests_properties(project_${_project} PROPERTIES
+        TIMEOUT 1800
+        ENVIRONMENT "${FEMEM_TEST_ENV}"
+    )
 endforeach()
 
-enable_testing()
+# Each small test is its own executable. Result files are written next to
+# the test source (TEST_SOURCE_DIR). MPI is initialised inside main(); the
+# tests are not launched with mpirun. The sources define main(), so they
+# link GTest::gtest rather than GTest::gtest_main.
+set(TEST_CPP_SOURCES
+    src/test/femem/gamma_sheet/gamma_sheet.cpp
+    src/test/slau/solve_3x3_system/solve_3x3_system.cpp
+    src/test/slau/eigen_test/eigen_test.cpp
+    src/test/slau/hypre_test/hypre_test.cpp
+)
 
 foreach(_test_source IN LISTS TEST_CPP_SOURCES)
     get_filename_component(_test_dir "${_test_source}" DIRECTORY)
@@ -255,59 +209,18 @@ foreach(_test_source IN LISTS TEST_CPP_SOURCES)
     get_filename_component(_test_name "${_test_dir}" NAME)
 
     add_executable(${_test_name} "${_test_source}")
-
-    target_include_directories(${_test_name}
-        PRIVATE
-            src/test
-    )
-
-    # The test knows its own folder (TEST_SOURCE_DIR) and the project
-    # scripts (TEST_SCRIPTS_DIR), so it leaves its results right next
-    # to itself.
+    target_include_directories(${_test_name} PRIVATE src/test)
     target_compile_definitions(${_test_name}
         PRIVATE
             "TEST_SOURCE_DIR=\"${_test_dir}\""
             "TEST_SCRIPTS_DIR=\"${CMAKE_SOURCE_DIR}/scripts\""
             "TEST_PROJECT_DIR=\"${CMAKE_SOURCE_DIR}\""
     )
-
-    target_link_libraries(${_test_name}
-        PRIVATE
-            femem
-            MFEM_LIBRARY
-            MUMPS_LIBRARY
-            MPI::MPI_CXX
-            GTest::gtest_main
+    target_link_libraries(${_test_name} PRIVATE femem GTest::gtest)
+    add_test(NAME ${_test_name} COMMAND ${_test_name} WORKING_DIRECTORY "${_test_dir}")
+    set_tests_properties(${_test_name} PROPERTIES
+        TIMEOUT 600
+        ENVIRONMENT "${FEMEM_TEST_ENV}"
     )
-
-    add_test(NAME ${_test_name} COMMAND ${_test_name}
-        WORKING_DIRECTORY "${_test_dir}"
-    )
-
-    install(TARGETS ${_test_name} DESTINATION bin)
+    install(TARGETS ${_test_name} RUNTIME DESTINATION bin)
 endforeach()
-
-# The air-filled part-filled sweep compares |S| with the CSV written by
-# the TE10 sweep. CTest lists part_filled first, so depend on the sweep
-# or the comparison reads a missing or stale file and is skipped.
-foreach(_libdir IN LISTS INSTALL_LIB_DIRS)
-    if(EXISTS ${_libdir})
-        install(CODE "
-            file(GLOB _files \"${_libdir}/lib*.so*\")
-            foreach(_f IN LISTS _files)
-                file(COPY \${_f} DESTINATION \"\${CMAKE_INSTALL_PREFIX}/lib\")
-            endforeach()
-        ")
-    endif()
-endforeach()
-
-install(CODE "
-    execute_process(
-        COMMAND python3 \"${CMAKE_SOURCE_DIR}/cmake/patch_rpath.py\" \"\${CMAKE_INSTALL_PREFIX}/lib\"
-    )
-")
-
-# Post-build DLLs (Windows) — без изменений
-if(MSYS OR MINGW OR WIN32)
-    # ... твой старый блок ...
-endif()

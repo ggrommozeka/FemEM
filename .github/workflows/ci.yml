@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux build and ctest
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 360
+    steps:
+      - name: Install tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            cmake \
+            gfortran \
+            git \
+            ninja-build \
+            perl \
+            pkg-config \
+            python3
+      - uses: actions/checkout@v4
+      - name: Cache dependency prefix
+        uses: actions/cache@v4
+        with:
+          path: extern/prefix
+          key: femem-deps-v1-${{ hashFiles('extern/manifest.py', 'extern/install.py') }}
+      - name: Build dependencies
+        run: python3 extern/install.py --prefix "$GITHUB_WORKSPACE/extern/prefix"
+      - name: Configure
+        run: cmake --preset linux
+      - name: Build
+        run: cmake --build --preset linux
+      - name: Test
+        run: ctest --preset linux --output-on-failure
+
+  msys2:
+    name: MSYS2 UCRT64
+    runs-on: windows-latest
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            python
+            patch
+            diffutils
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openblas
+            mingw-w64-ucrt-x86_64-metis
+            mingw-w64-ucrt-x86_64-parmetis
+            mingw-w64-ucrt-x86_64-scalapack
+            mingw-w64-ucrt-x86_64-msmpi
+            mingw-w64-ucrt-x86_64-yaml-cpp
+            mingw-w64-ucrt-x86_64-gtest
+      - name: Cache dependency prefix
+        uses: actions/cache@v4
+        with:
+          path: extern/prefix
+          key: femem-deps-msys2-v1-${{ hashFiles('extern/manifest.py', 'extern/install.py') }}
+      - name: Build HYPRE, MUMPS, PETSc, SLEPc, and MFEM
+        run: python3 extern/install.py --platform msys2 --prefix "$PWD/extern/prefix"
+      - name: Configure, build, and test
+        run: |
+          cmake --preset msys2
+          cmake --build --preset msys2
+          ctest --preset msys2 --output-on-failure

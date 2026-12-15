@@ -1,52 +1,60 @@
 #!/usr/bin/env bash
-# install.sh — Build and install unit_test binary and shared libraries.
+# Configure, build, and install FemEM.
 #
-# Usage:
-#     ./install.sh              # full build + install
-#     ./install.sh --no-build   # install only (skip cmake build)
+# The dependency prefix defaults to extern/prefix (the directory
+# extern/install.py fills). Pass --prefix when the libraries live elsewhere.
+#
+#   ./install.sh
+#   ./install.sh --prefix "$HOME/femem-deps"
+#   ./install.sh --preset msys2
+#   ./install.sh --no-build
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BUILD_DIR="${SCRIPT_DIR}/build"
-GTEST_DIR="/opt/googletest/lib/cmake/GTest"
-
-# ────────────────────────────────────────────────
-# Parse arguments
-# ────────────────────────────────────────────────
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+PREFIX="${ROOT}/extern/prefix"
+PRESET="linux"
 NO_BUILD=0
-for arg in "$@"; do
-    case "$arg" in
-        --no-build) NO_BUILD=1 ;;
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --prefix)
+            PREFIX="$2"
+            shift 2
+            ;;
+        --prefix=*)
+            PREFIX="${1#--prefix=}"
+            shift
+            ;;
+        --preset)
+            PRESET="$2"
+            shift 2
+            ;;
+        --preset=*)
+            PRESET="${1#--preset=}"
+            shift
+            ;;
+        --no-build)
+            NO_BUILD=1
+            shift
+            ;;
         -h|--help)
-            echo "Usage: $0 [--no-build]"
-            echo "  --no-build  Skip cmake build, install only"
+            sed -n '2,12p' "$0"
             exit 0
             ;;
         *)
-            echo "Unknown argument: $arg" >&2
+            echo "Unknown argument: $1" >&2
             exit 1
             ;;
     esac
 done
 
-# ────────────────────────────────────────────────
-# Build
-# ────────────────────────────────────────────────
-if [ "$NO_BUILD" -eq 0 ]; then
-    echo "==> Configuring..."
-    cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" -DGTest_DIR="$GTEST_DIR"
+PREFIX="$(realpath -m "$PREFIX")"
 
-    echo "==> Building..."
-    cmake --build "$BUILD_DIR" -j"$(nproc)"
+if [[ "$NO_BUILD" -eq 0 ]]; then
+    cmake --preset "$PRESET" -DCMAKE_PREFIX_PATH="$PREFIX${MINGW_PREFIX:+;$MINGW_PREFIX}"
+    cmake --build --preset "$PRESET"
 fi
 
-# ────────────────────────────────────────────────
-# Install
-# ────────────────────────────────────────────────
-echo "==> Installing..."
-cmake --install "$BUILD_DIR"
-
-echo ""
-echo "Done. Run with:"
-echo "  ./install/bin/unit_test"
+cmake --install "${ROOT}/build/${PRESET}"
+echo "Installed to ${ROOT}/install"

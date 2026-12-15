@@ -1,0 +1,67 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "environment": {
+        "CC": "gcc",
+        "CXX": "g++",
+        "FC": "gfortran"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/install",
+        "CMAKE_PREFIX_PATH": "${sourceDir}/extern/prefix"
+      }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux, dependencies in extern/prefix",
+      "description": "Configure after python3 extern/install.py. Override CMAKE_PREFIX_PATH from CMakeUserPresets.json when the prefix is elsewhere.",
+      "inherits": "base"
+    },
+    {
+      "name": "msys2",
+      "displayName": "MSYS2 UCRT64 or MINGW64",
+      "description": "Pacman libraries from MINGW_PREFIX plus the libraries extern/install.py --platform msys2 built into extern/prefix.",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_PREFIX_PATH": "${sourceDir}/extern/prefix;$penv{MINGW_PREFIX}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux",
+      "configurePreset": "linux"
+    },
+    {
+      "name": "msys2",
+      "configurePreset": "msys2"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "linux",
+      "configurePreset": "linux",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "msys2",
+      "configurePreset": "msys2",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

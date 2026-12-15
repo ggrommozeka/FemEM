@@ -1,6 +1,16 @@
 build/
 RAG/
 install/
+extern/prefix/
+extern/sources/
+extern/build/
+extern/__pycache__/
+extern/archives/gklib-*.tar.gz
+extern/archives/parmetis-*.tar.gz
+extern/archives/yaml-cpp-*.tar.gz
+extern/archives/googletest-*.tar.gz
+extern/archives/mumps-superbuild-*.tar.gz
+CMakeUserPresets.json
 
 # Test result files (generated at runtime next to the tests)
 *.csv
