@@ -58,7 +58,11 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          update: true
+          # Skip the core -Syuu. It upgrades pacman, kills every MSYS process,
+          # then syncs again, and that second sync fails when mirror.msys2.org
+          # stalls. The base installer is current enough; package install still
+          # syncs the databases once.
+          update: false
           install: >-
             make
             python
