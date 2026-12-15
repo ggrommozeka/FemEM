@@ -138,6 +138,13 @@ add_library(femem STATIC ${FEMEM_SOURCES})
 
 target_include_directories(femem PUBLIC "${CMAKE_SOURCE_DIR}/src")
 
+# GNU ld scans a static archive once. MFEM's interface already pulls PETSc
+# and MS-MPI in, so SLEPc's PETSc references and HYPRE's MPI references are
+# left behind that first copy. Rescanning is limited to the MINGW static stack.
+if(MINGW)
+    target_link_libraries(femem PUBLIC "-Wl,--start-group")
+endif()
+
 target_link_libraries(femem PUBLIC ${FEMEM_MFEM} MUMPS::MUMPS MPI::MPI_CXX ${FEMEM_YAML})
 
 if(MINGW)
@@ -153,6 +160,10 @@ foreach(_femem_extra IN ITEMS GKlib metis parmetis HYPRE)
         target_link_libraries(femem PUBLIC "${FEMEM_${_femem_extra}_LIBRARY}")
     endif()
 endforeach()
+
+if(MINGW)
+    target_link_libraries(femem PUBLIC "-Wl,--end-group")
+endif()
 
 enable_testing()
 
