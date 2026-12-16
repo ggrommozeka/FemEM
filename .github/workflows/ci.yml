@@ -83,14 +83,35 @@ jobs:
       - name: Install the Microsoft MPI runtime
         shell: pwsh
         run: |
-          $dll = "C:\Program Files\Microsoft MPI\Bin\msmpi.dll"
-          if (-not (Test-Path $dll)) {
+          $candidates = @(
+            "C:\MicrosoftMPI\Bin\msmpi.dll",
+            "C:\Program Files\Microsoft MPI\Bin\msmpi.dll"
+          )
+          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
             $setup = Join-Path $env:RUNNER_TEMP "msmpisetup.exe"
+            $log = Join-Path $env:RUNNER_TEMP "msmpi-install.log"
             Invoke-WebRequest -Uri "https://github.com/microsoft/Microsoft-MPI/releases/download/v10.1.1/msmpisetup.exe" -OutFile $setup
-            $proc = Start-Process -FilePath $setup -ArgumentList "-unattend" -Wait -PassThru
-            if ($proc.ExitCode -ne 0) { throw "msmpisetup.exe exited $($proc.ExitCode)" }
+            # The bundle's parent process can exit before the MSI finishes.
+            $proc = Start-Process -FilePath $setup -ArgumentList @(
+              "-unattend", "-minimal", "-installroot", "C:\MicrosoftMPI",
+              "-log", $log, "-verbose"
+            ) -Wait -PassThru
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+              if ($found) { break }
+              Start-Sleep -Seconds 2
+            } while ((Get-Date) -lt $deadline)
+            if (-not $found) {
+              Write-Host "msmpisetup.exe exit $($proc.ExitCode)"
+              if (Test-Path $log) { Get-Content $log -Tail 100 }
+              Get-ChildItem C:\MicrosoftMPI -Recurse -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty FullName
+              throw "msmpi.dll was not installed"
+            }
           }
-          if (-not (Test-Path $dll)) { throw "msmpi.dll was not installed" }
+          Write-Host "msmpi.dll at $found"
       - name: Restore dependency prefix
         id: deps-cache
         uses: actions/cache/restore@v4

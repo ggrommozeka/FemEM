@@ -182,6 +182,7 @@ set(FEMEM_TEST_ENV "OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=1")
 set(FEMEM_MSMPI_BIN "")
 if(MINGW)
     foreach(_femem_msmpi_candidate
+        "C:/MicrosoftMPI/Bin"
         "C:/Program Files/Microsoft MPI/Bin"
         "C:/Program Files (x86)/Microsoft MPI/Bin")
         if(EXISTS "${_femem_msmpi_candidate}/msmpi.dll")

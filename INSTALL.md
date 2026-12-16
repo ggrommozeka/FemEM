@@ -106,8 +106,9 @@ PETSc and MFEM are static. OpenBLAS, METIS, and the other pacman libraries
 stay DLLs in the UCRT64 `bin` directory. Pacman's `msmpi` package ships the
 import library and `libmsmpifec.dll` only. `msmpi.dll` comes from the
 Microsoft MPI runtime (`msmpisetup.exe` from the v10.1.1 release). Install
-that before `ctest`. CMake prepends `C:\Program Files\Microsoft MPI\Bin` to
-the test `PATH` when `msmpi.dll` is there at configure time. Launching the
+that before `ctest`. CMake prepends the directory that contains `msmpi.dll`
+(`C:\MicrosoftMPI\Bin` or `C:\Program Files\Microsoft MPI\Bin`) to the test
+`PATH` when the DLL is there at configure time. Launching the
 same executable from `cmd.exe` also needs `C:\msys64\ucrt64\bin` on `PATH`.
 
 ### What pacman already ships, and why FemEM does not use all of it
