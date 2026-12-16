@@ -163,6 +163,11 @@ endforeach()
 
 if(MINGW)
     target_link_libraries(femem PUBLIC "-Wl,--end-group")
+    # libpetsc.a is emitted before libslepc.a and outside the group above,
+    # because MFEM already pulls it in and CMake keeps that first copy.
+    # SLEPc's Lanczos code calls MatCreateNormalHermitian, which nothing
+    # else references, so the linker never extracts that PETSc object.
+    target_link_options(femem PUBLIC "LINKER:--undefined=MatCreateNormalHermitian")
 endif()
 
 enable_testing()

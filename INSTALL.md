@@ -94,8 +94,9 @@ leaves the host triplet empty. Its public bit helper calls `ffs()` with no
 declaration, which UCRT64 GCC 14 rejects in every consumer of the header, so
 the recipe switches that call to `__builtin_ffs` before install. The MSYS2
 build defines `_USE_MATH_DEFINES`, because that same strict C++ mode hides
-`M_PI`. The MINGW link wraps the static libraries in `--start-group` so
-SLEPc can see PETSc and HYPRE can see MS-MPI. MUMPS is pointed at
+`M_PI`. The MINGW link wraps the later static libraries in `--start-group`
+so HYPRE can see MS-MPI, and it forces `MatCreateNormalHermitian` undefined
+so that PETSc object is extracted before SLEPc. MUMPS is pointed at
 `include/openblas`, which is where the UCRT64 OpenBLAS headers live, and
 its parallel analysis modules use the MPI module instead of `mpif.h`
 because gfortran rejects MS-MPI's `dllimport` handles inside a module.
