@@ -2,9 +2,9 @@
 *   \brief Fix the phase, then scale to unit power or unit L2.
 *
 *   Phase uses the first voltage path when one exists, otherwise the
-*   dominant Cartesian moment of Et. Propagating modes requested as
-*   unit power are scaled so Re(P) = 1. Below-cutoff modes, and an
-*   explicit field_l2 request, use integral |Et|^2 = 1.
+*   dominant polynomial moment of Et (constant, x, y). Propagating modes
+*   requested as unit power are scaled so Re(P) = 1. Below-cutoff modes,
+*   and an explicit field_l2 request, use integral |Et|^2 = 1.
 */
 
 #pragma once

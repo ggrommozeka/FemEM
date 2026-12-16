@@ -7,10 +7,56 @@
 #include <slepceps.h>
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace femem::solver
 {
+
+namespace
+{
+
+/*****************************************************************************/
+
+/*! \brief Replace SLEPc's random start with a vector of the global index.
+*   \param solver solver whose operators are already set
+*   \param matrix operator that owns the unknown layout
+*
+*   The default start is a PETSc random draw. That draw is not part of the
+*   discrete problem: it changes the sign of a real eigenvector and, near
+*   the convergence tolerance, how many pairs come back. A fixed vector
+*   makes one port repeatable. It does not align the two ports, because
+*   their dof numberings differ; the phase moment does that.
+*/
+void UseFixedStart
+(
+	mfem::SlepcEigenSolver &solver,
+	const mfem::PetscParMatrix &matrix
+)
+{
+	auto initial = mfem::PetscParVector(matrix, false, true);
+	initial = 0.0;
+	Vec raw = static_cast<Vec>(initial);
+	PetscInt start = 0;
+	PetscInt end = 0;
+	if (VecGetOwnershipRange(raw, &start, &end))
+	{
+		throw std::runtime_error("SLEPc start vector has no ownership range");
+	}
+	for (PetscInt index = start; index < end; ++index)
+	{
+		const double angle = 0.17 * static_cast<double>(index + 1);
+		initial(static_cast<int>(index - start)) = std::sin(angle);
+	}
+	if (EPSSetInitialSpace(static_cast<mfem::slepc::EPS>(solver), 1, &raw))
+	{
+		throw std::runtime_error("SLEPc rejected the fixed initial space");
+	}
+}
+
+/*****************************************************************************/
+
+} // namespace
 
 /*****************************************************************************/
 
@@ -47,6 +93,7 @@ std::vector<EigenPair> SlepcShiftInvert::Solve
 			mfem::SlepcEigenSolver::SHIFT_INVERT);
 	}
 	solver.SetOperators(*matrix_a, *matrix_b);
+	UseFixedStart(solver, *matrix_a);
 	solver.Solve();
 
 	const int converged = std::min(total, solver.GetNumConverged());
