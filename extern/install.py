@@ -1,370 +1,549 @@
 #!/usr/bin/env python3
-"""install.py — Orchestrator for building and installing all dependencies.
+"""Build FemEM's dependencies into one prefix.
 
-Calls individual install_*.sh scripts with correct prefixes and dependency
-ordering. Replaces the former install_all.sh.
+Versions and configure options live in manifest.py. This runner downloads
+the pinned sources, builds them in dependency order, and records a stamp
+per library. Re-running skips libraries whose recipe has not changed.
 
-Usage:
-    python3 install.py                          # install everything to /opt
-    python3 install.py --prefix=/custom/opt     # custom prefix
-    python3 install.py --only=openmpi,hypre     # install specific libraries
-    python3 install.py --list                   # list available libraries
-    python3 install.py --resume                 # skip already installed
+    python3 extern/install.py
+    python3 extern/install.py --prefix "$HOME/femem-deps"
+    python3 extern/install.py --only petsc --rebuild
+
+No environment variables are required. The prefix is the only output.
 """
 
+from __future__ import annotations
+
 import argparse
+import hashlib
+import inspect
 import os
+import shlex
+import shutil
 import subprocess
 import sys
+import tarfile
+import time
+import urllib.request
 from pathlib import Path
 
-
-# ───────────────────────────────────────────────────────────────
-# Library registry: name -> (script, dependencies)
-# ───────────────────────────────────────────────────────────────
-LIBS = {
-    "openmpi":    ("install_openmpi.sh",    []),
-    "openblas":   ("install_openblas.sh",   []),
-    "gklib":      ("install_gklib.sh",      []),
-    "metis":      ("install_metis.sh",      ["gklib"]),
-    "parmetis":   ("install_parmetis.sh",   ["metis", "openmpi", "gklib"]),
-    "scalapack":  ("install_scalapack.sh",  ["openmpi", "openblas"]),
-    "hypre":      ("install_hypre.sh",      ["openmpi"]),
-    "mumps":      ("install_mumps.sh",      ["openmpi", "openblas", "scalapack"]),
-    "petsc":      ("install_petsc.sh",      [
-        "openmpi", "openblas", "scalapack", "hypre",
-        "mumps", "metis", "gklib", "parmetis",
-    ]),
-    "slepc":      ("install_slepc.sh",      ["petsc"]),
-    "mfem":       ("install_mfem.sh",       [
-        "openmpi", "openblas", "hypre", "metis", "parmetis",
-        "gklib", "scalapack", "mumps", "petsc", "slepc",
-    ]),
-    "googletest": ("install_googletest.sh", []),
-}
-
-# ───────────────────────────────────────────────────────────────
-# Colors for terminal output
-# ───────────────────────────────────────────────────────────────
-RED = "\033[0;31m"
-GREEN = "\033[0;32m"
-YELLOW = "\033[1;33m"
-CYAN = "\033[0;36m"
-BOLD = "\033[1m"
-RESET = "\033[0m"
+from manifest import BUILDERS, PACKAGES, Package, sentinels
 
 
-def log(msg: str) -> None:
-    print(f"{CYAN}[install]{RESET} {msg}")
+ROOT = Path(__file__).resolve().parent
 
 
-def log_ok(msg: str) -> None:
-    print(f"{GREEN}[  OK  ]{RESET} {msg}")
+class Context:
+    def __init__(
+        self,
+        prefix: Path,
+        platform: str,
+        jobs: int,
+        platform_packages: set[str],
+    ) -> None:
+        self.prefix = prefix
+        self.platform = platform
+        self.jobs = jobs
+        self.platform_packages = platform_packages
+        self.shared = platform == "linux"
+        self.sources = ROOT / "sources"
+        self.archives = ROOT / "archives"
+        self.build_root = ROOT / "build"
+        mingw = os.environ.get("MINGW_PREFIX", "")
+        self.mingw = Path(mingw) if platform == "msys2" and mingw else None
+        self.search_prefixes = [self.prefix]
+        if self.mingw is not None:
+            self.search_prefixes.append(self.mingw)
 
+    def source(self, package: Package) -> Path:
+        return self.sources / package.src
 
-def log_warn(msg: str) -> None:
-    print(f"{YELLOW}[ WARN ]{RESET} {msg}")
+    def prefix_list(self) -> str:
+        return ";".join(str(path) for path in self.search_prefixes)
 
+    def dep_prefix(self, name: str) -> Path:
+        """Prefix that holds ``name``.
 
-def log_err(msg: str) -> None:
-    print(f"{RED}[ERROR ]{RESET} {msg}", file=sys.stderr)
+        Libraries this platform builds live in the FemEM prefix. On MSYS2 the
+        rest (OpenBLAS, METIS, ScaLAPACK, MS-MPI) come from pacman.
+        """
+        if self.platform == "msys2" and name not in self.platform_packages:
+            if self.mingw is None:
+                raise SystemExit("MINGW_PREFIX is not set. Run this from a UCRT64 or MINGW64 shell.")
+            return self.mingw
+        return self.prefix
 
+    def rmtree(self, path: Path) -> None:
+        if path.exists():
+            shutil.rmtree(path)
 
-def log_skip(msg: str) -> None:
-    print(f"{YELLOW}[ SKIP ]{RESET} {msg}")
+    def environ(
+        self,
+        *,
+        link_rpath: bool,
+        extra: dict[str, str] | None,
+        unset: tuple[str, ...],
+    ) -> dict[str, str]:
+        env = os.environ.copy()
+        for key in unset:
+            env.pop(key, None)
+        bins = [str(path / "bin") for path in self.search_prefixes]
+        env["PATH"] = os.pathsep.join([*bins, env.get("PATH", "")])
+        pkg_dirs: list[str] = []
+        for path in self.search_prefixes:
+            for relative in ("lib/pkgconfig", "lib64/pkgconfig", "share/pkgconfig"):
+                candidate = path / relative
+                if candidate.is_dir():
+                    pkg_dirs.append(str(candidate))
+        path_sep = ":" if sys.platform == "win32" else os.pathsep
+        if sys.platform == "win32":
+            pkg_dirs = [self.to_posix(path) for path in pkg_dirs]
+        if pkg_dirs:
+            current = env.get("PKG_CONFIG_PATH", "")
+            joined = path_sep.join(pkg_dirs)
+            env["PKG_CONFIG_PATH"] = path_sep.join([joined, current]) if current else joined
+        lib = self.to_posix(str(self.prefix / "lib")) if sys.platform == "win32" else str(self.prefix / "lib")
+        env["LD_LIBRARY_PATH"] = lib + path_sep + env.get("LD_LIBRARY_PATH", "")
+        if link_rpath and self.platform == "linux":
+            flag = f"-Wl,-rpath,{lib} -Wl,--disable-new-dtags"
+            env["LDFLAGS"] = (flag + " " + env.get("LDFLAGS", "")).strip()
+        if extra:
+            if sys.platform == "win32":
+                extra = {key: self.to_posix(value) for key, value in extra.items()}
+            env.update(extra)
+        return env
 
+    @staticmethod
+    def _is_windows_path(value: str) -> bool:
+        return len(value) >= 2 and value[0].isalpha() and value[1] == ":" or "\\" in value
 
-# ───────────────────────────────────────────────────────────────
-# Dependency ordering (topological sort)
-# ───────────────────────────────────────────────────────────────
-def topo_sort(names: list[str]) -> list[str]:
-    """Return libraries in build order respecting dependencies."""
-    visited: set[str] = set()
-    order: list[str] = []
+    def to_posix(self, value: str) -> str:
+        """MSYS paths for a native Windows Python. Linux paths are unchanged."""
+        if sys.platform != "win32" or not self._is_windows_path(value):
+            return value
+        cygpath = shutil.which("cygpath")
+        if cygpath:
+            result = subprocess.run(
+                [cygpath, "-u", value],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        return value.replace("\\", "/")
 
-    def visit(name: str) -> None:
-        if name in visited:
+    def _posix_argument(self, part: str) -> str:
+        if sys.platform != "win32" or "=" not in part:
+            return self.to_posix(part)
+        key, value = part.split("=", 1)
+        if self._is_windows_path(value):
+            return f"{key}={self.to_posix(value)}"
+        return part
+
+    def run(
+        self,
+        cmd: list[str],
+        *,
+        cwd: Path | None = None,
+        extra_env: dict[str, str] | None = None,
+        unset: tuple[str, ...] = (),
+        link_rpath: bool = False,
+        check: bool = True,
+    ) -> int:
+        argv = [str(part) for part in cmd]
+        printable = " ".join(shlex.quote(part) for part in argv)
+        print(f"  $ {printable}", flush=True)
+        # UCRT64's python3 is MinGW CPython. CreateProcess cannot run a shell
+        # script such as ./configure, so hand the command to bash.
+        if sys.platform == "win32":
+            bash = shutil.which("bash")
+            if bash is None:
+                raise SystemExit("bash was not found. Run this from an MSYS2 UCRT64 or MINGW64 shell.")
+            # A login shell sources /etc/profile, which is what turns MSYSTEM
+            # into a MinGW uname and MSYSTEM_CHOST. A plain bash -c stays in
+            # the MSYS environment and HYPRE's config.sub then rejects the host.
+            prefix_bin = shlex.quote(self.to_posix(str(self.prefix / "bin")))
+            script = " ".join(shlex.quote(self._posix_argument(part)) for part in argv)
+            argv = [bash, "-lc", f"export PATH={prefix_bin}:\"$PATH\"; {script}"]
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=None if cwd is None else str(cwd),
+                env=self.environ(link_rpath=link_rpath, extra=extra_env, unset=unset),
+                check=False,
+            )
+        except OSError as error:
+            raise SystemExit(f"Could not run {printable}: {error}") from error
+        if check and result.returncode != 0:
+            raise SystemExit(f"Command failed with exit code {result.returncode}: {printable}")
+        return result.returncode
+
+    def tool(self, name: str) -> str:
+        suffixes = ("", ".exe") if sys.platform == "win32" else ("",)
+        for path in self.search_prefixes:
+            for suffix in suffixes:
+                candidate = path / "bin" / f"{name}{suffix}"
+                if candidate.is_file():
+                    return str(candidate)
+        found = shutil.which(name)
+        if found:
+            return found
+        raise SystemExit(
+            f"Required program {name!r} was not found.\n"
+            "Linux: install build-essential, gfortran, cmake, ninja-build, and pkg-config.\n"
+            "MSYS2: install ${MINGW_PACKAGE_PREFIX}-toolchain and "
+            "${MINGW_PACKAGE_PREFIX}-msmpi so that mpicc, mpicxx, and mpifort exist."
+        )
+
+    def try_lib(self, stem: str) -> Path | None:
+        exact = (
+            f"lib{stem}.so",
+            f"lib{stem}.dll.a",
+            f"lib{stem}.a",
+            f"{stem}.lib",
+        )
+        for path in self.search_prefixes:
+            for folder in ("lib", "lib64"):
+                directory = path / folder
+                if not directory.is_dir():
+                    continue
+                for name in exact:
+                    candidate = directory / name
+                    if candidate.exists():
+                        return candidate
+                versioned = sorted(directory.glob(f"lib{stem}.so*"))
+                if versioned:
+                    return versioned[0]
+        return None
+
+    def lib(self, stem: str) -> Path:
+        found = self.try_lib(stem)
+        if found is None:
+            raise SystemExit(f"Library {stem!r} not found under {self.search_prefixes}")
+        return found
+
+    def include(self, header: str) -> Path:
+        for path in self.search_prefixes:
+            for candidate in (
+                path / "include" / header,
+                path / "include" / "hypre" / header,
+            ):
+                if candidate.is_file():
+                    return candidate.parent
+        raise SystemExit(f"Header {header} not found under {self.search_prefixes}")
+
+    def pc(self, flag: str, module: str) -> str:
+        result = subprocess.run(
+            ["pkg-config", flag, module],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=self.environ(link_rpath=False, extra=None, unset=()),
+        )
+        if result.returncode != 0:
+            raise SystemExit(
+                f"pkg-config {flag} {module} failed.\n{result.stderr.strip()}\n"
+                "On MSYS2 this module comes from a pacman package."
+            )
+        return result.stdout.strip()
+
+    def require(self, package: Package) -> None:
+        missing = [
+            pattern
+            for pattern in sentinels(package.name, self.shared)
+            if not list(self.prefix.glob(pattern))
+        ]
+        if missing:
+            raise SystemExit(
+                f"{package.name} finished but these files are missing under {self.prefix}: {missing}"
+            )
+
+    def audit_shared(self, pattern: str) -> None:
+        """Fail if a shared library's own RPATH cannot see its dependencies."""
+        if self.platform != "linux":
             return
-        visited.add(name)
-        for dep in LIBS[name][1]:
-            if dep in set(names):
-                visit(dep)
-        order.append(name)
+        matches = [path for path in self.prefix.glob(pattern) if path.is_file() and not path.is_symlink()]
+        if not matches:
+            matches = list(self.prefix.glob(pattern))
+        if not matches:
+            return
+        library = matches[0]
+        env = os.environ.copy()
+        env.pop("LD_LIBRARY_PATH", None)
+        result = subprocess.run(
+            ["ldd", str(library)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        missing = [line.strip() for line in result.stdout.splitlines() if "not found" in line]
+        if missing:
+            raise SystemExit(
+                f"{library} does not find its dependencies without LD_LIBRARY_PATH:\n"
+                + "\n".join(missing)
+            )
 
-    for name in names:
-        visit(name)
 
+def recipe_token(name: str) -> str:
+    digest = hashlib.sha256(inspect.getsource(BUILDERS[name]).encode()).hexdigest()
+    return digest[:16]
+
+
+def stamp_path(prefix: Path, name: str) -> Path:
+    return prefix / "share" / "femem-deps" / f"{name}.stamp"
+
+
+def stamp_text(package: Package) -> str:
+    return f"{package.version} {recipe_token(package.name)}\n"
+
+
+def is_current(prefix: Path, package: Package) -> bool:
+    path = stamp_path(prefix, package.name)
+    return path.is_file() and path.read_text() == stamp_text(package)
+
+
+def write_stamp(prefix: Path, package: Package) -> None:
+    path = stamp_path(prefix, package.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(stamp_text(package))
+
+
+def selected_packages(platform: str, only: list[str] | None) -> list[Package]:
+    by_name = {package.name: package for package in PACKAGES}
+    available = [package for package in PACKAGES if platform in package.platforms]
+    available_names = {package.name for package in available}
+    if only:
+        unknown = [name for name in only if name not in by_name]
+        if unknown:
+            raise SystemExit(f"Unknown libraries: {', '.join(unknown)}. Known: {', '.join(by_name)}")
+        wanted = set(only)
+        # Pull dependencies that this platform actually builds.
+        changed = True
+        while changed:
+            changed = False
+            for name in list(wanted):
+                for dep in by_name[name].deps:
+                    if dep in available_names and dep not in wanted:
+                        wanted.add(dep)
+                        changed = True
+        available = [package for package in available if package.name in wanted]
+    return topo(available)
+
+
+def topo(packages: list[Package]) -> list[Package]:
+    by_name = {package.name: package for package in packages}
+    seen: set[str] = set()
+    order: list[Package] = []
+
+    def visit(package: Package) -> None:
+        if package.name in seen:
+            return
+        seen.add(package.name)
+        for dep in package.deps:
+            if dep in by_name:
+                visit(by_name[dep])
+        order.append(package)
+
+    for package in packages:
+        visit(package)
     return order
 
 
-# ───────────────────────────────────────────────────────────────
-# Prefix helpers
-# ───────────────────────────────────────────────────────────────
-def lib_prefix(base: Path, name: str) -> Path:
-    return base / name
+def download(package: Package, archives: Path) -> Path:
+    archives.mkdir(parents=True, exist_ok=True)
+    destination = archives / package.archive
+    if destination.is_file() and hashlib.sha256(destination.read_bytes()).hexdigest() == package.sha256:
+        return destination
+    if destination.exists():
+        destination.unlink()
+    print(f"downloading {package.name} {package.version}", flush=True)
+    urllib.request.urlretrieve(package.url, destination)
+    digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+    if digest != package.sha256:
+        destination.unlink()
+        raise SystemExit(f"sha256 mismatch for {package.archive}: got {digest}, expected {package.sha256}")
+    return destination
 
 
-def is_installed(prefix: Path) -> bool:
-    """Check if a library is installed by looking for shared objects."""
-    lib_dir = prefix / "lib"
-    lib64_dir = prefix / "lib64"
-    for d in (lib_dir, lib64_dir):
-        if d.is_dir() and any(d.glob("lib*.so*")):
-            return True
-    return False
-
-
-def build_args(name: str, base: Path, all_deps: dict[str, Path]) -> list[str]:
-    """Build the CLI arguments for an install_*.sh script."""
-    args = [f"--prefix={lib_prefix(base, name)}"]
-
-    # Map dependency name to --xxx-prefix= argument name
-    dep_arg_names = {
-        "openmpi":   "openmpi-prefix",
-        "openblas":  "openblas-prefix",
-        "gklib":     "gklib-prefix",
-        "metis":     "metis-prefix",
-        "parmetis":  "parmetis-prefix",
-        "scalapack": "scalapack-prefix",
-        "hypre":     "hypre-prefix",
-        "mumps":     "mumps-prefix",
-        "petsc":     "petsc-prefix",
-        "slepc":     "slepc-prefix",
-    }
-
-    for dep in LIBS[name][1]:
-        if dep in all_deps:
-            arg_name = dep_arg_names.get(dep, f"{dep}-prefix")
-            args.append(f"--{arg_name}={all_deps[dep]}")
-
-    return args
-
-
-# ───────────────────────────────────────────────────────────────
-# Sudo handling
-# ───────────────────────────────────────────────────────────────
-def prefix_needs_sudo(prefix: Path) -> bool:
-    """Check if installing to prefix requires sudo."""
-    if os.getuid() == 0:
-        return False
-
-    # Walk up to find an existing ancestor and check ownership
-    check = prefix.resolve() if prefix.exists() else prefix
-    while not check.exists():
-        check = check.parent
-
-    try:
-        return os.stat(check).st_uid != os.getuid()
-    except OSError:
-        return True
-
-
-def ensure_sudo(prefix: Path) -> None:
-    """Verify root access when prefix requires it."""
-    if not prefix_needs_sudo(prefix):
-        log(f"Prefix {prefix} is user-writable — sudo not needed")
+def extract(archive: Path, sources: Path, src_name: str) -> None:
+    destination = sources / src_name
+    if destination.exists():
         return
-
-    if os.getuid() == 0:
-        return
-
-    log_err(f"Installing to {prefix} requires root.")
-    print()
-    print(f"  Re-run with:")
-    print()
-    print(f"    sudo python3 {Path(__file__).resolve()} --prefix={prefix}")
-    print()
-    sys.exit(1)
+    print(f"extracting {archive.name}", flush=True)
+    sources.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive) as tar:
+        try:
+            tar.extractall(sources, filter="data")
+        except TypeError:
+            tar.extractall(sources)
+    if not destination.exists():
+        raise SystemExit(f"Archive {archive.name} did not contain {src_name}")
 
 
-# ───────────────────────────────────────────────────────────────
-# Run a single install script
-# ───────────────────────────────────────────────────────────────
-def run_install(
-    script_path: Path,
-    args: list[str],
-    need_sudo: bool,
-    prefix: Path | None = None,
-) -> bool:
-    """Run an install_*.sh script. Returns True on success."""
-    cmd = ["bash", str(script_path)] + args
-    log(f"Running: {' '.join(cmd)}")
-
-    env = os.environ.copy()
-    if not need_sudo:
-        env["SUDO"] = ""
-
-    try:
-        result = subprocess.run(
-            cmd,
-            cwd=script_path.parent,
-            env=env,
-            check=False,
+def require_tools(platform: str) -> None:
+    required = ["gcc", "g++", "gfortran", "cmake", "make", "ninja", "python3"]
+    missing = [name for name in required if shutil.which(name) is None]
+    if platform == "linux" and shutil.which("pkg-config") is None:
+        missing.append("pkg-config")
+    if missing:
+        raise SystemExit(
+            "Missing tools: "
+            + ", ".join(missing)
+            + "\nLinux: sudo apt-get install build-essential gfortran cmake ninja-build pkg-config python3 ca-certificates"
+            + "\nMSYS2: run extern/msys2-setup.sh from a UCRT64 or MINGW64 shell."
+            + " The toolchain group does not install gfortran; the script also installs gcc-fortran."
         )
-        if result.returncode != 0:
-            if prefix and is_installed(prefix):
-                log_warn(
-                    f"{script_path.name} exited with code {result.returncode}, "
-                    f"but {prefix} appears installed — continuing"
-                )
-                return True
-            log_err(
-                f"Script failed with exit code {result.returncode}: "
-                f"{script_path.name}"
-            )
-            return False
-        return True
-    except KeyboardInterrupt:
-        log_err("Interrupted by user")
-        sys.exit(130)
 
 
-# ───────────────────────────────────────────────────────────────
-# Main
-# ───────────────────────────────────────────────────────────────
+def preflight_msys2(ctx: Context) -> None:
+    if ctx.mingw is None:
+        raise SystemExit(
+            "MSYS2 builds must be run from a UCRT64 or MINGW64 shell "
+            "(MINGW_PREFIX is set there). The plain MSYS shell and CLANG64 are not supported."
+        )
+    for name in ("mpicc", "mpicxx", "mpifort", "pkg-config"):
+        ctx.tool(name)
+    for module in ("openblas", "metis", "parmetis", "scalapack"):
+        ctx.pc("--exists", module)
+
+
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Build and install MFEM dependencies.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
+    parser = argparse.ArgumentParser(description="Build FemEM dependencies into one prefix.")
     parser.add_argument(
         "--prefix",
         type=Path,
-        default=Path("/opt"),
-        help="Installation prefix (default: /opt)",
+        default=ROOT / "prefix",
+        help="Install prefix (default: extern/prefix)",
     )
     parser.add_argument(
-        "--only",
-        type=str,
-        default=None,
-        help="Comma-separated list of libraries to install",
+        "--platform",
+        choices=("auto", "linux", "msys2"),
+        default="auto",
+        help="auto detects Linux, or MSYS2 when MSYSTEM is UCRT64 or MINGW64",
     )
+    parser.add_argument("--only", help="Comma-separated libraries to build (dependencies included)")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--download-only", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
-        "--list",
+        "--rebuild",
         action="store_true",
-        help="List available libraries and exit",
+        help="Ignore stamps and build again",
     )
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Skip libraries that appear already installed",
-    )
-    parser.add_argument(
-        "--skip-download",
-        action="store_true",
-        help="Skip the download check",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Show what would be installed without building",
+        help="Accepted for compatibility. Stamps are always consulted unless --rebuild is set.",
     )
     return parser.parse_args()
 
 
+def detect_platform(requested: str) -> str:
+    if requested != "auto":
+        return requested
+    msystem = os.environ.get("MSYSTEM", "")
+    if msystem in {"UCRT64", "MINGW64"}:
+        return "msys2"
+    if msystem in {"MSYS", "CLANG64", "CLANGARM64"}:
+        raise SystemExit(
+            f"MSYSTEM={msystem} cannot build this stack. Open the UCRT64 or MINGW64 shell "
+            "(MinGW-w64 GCC and MS-MPI). CLANG64 is not supported: Flang cannot use "
+            "MS-MPI's MPI_IN_PLACE the way MUMPS needs."
+        )
+    if sys.platform.startswith("linux"):
+        return "linux"
+    raise SystemExit(f"Unsupported platform {sys.platform}. Use Linux, or MSYS2 UCRT64/MINGW64.")
+
+
 def main() -> None:
     args = parse_args()
-
     if args.list:
-        print(f"{BOLD}Available libraries:{RESET}")
-        for name, (script, deps) in LIBS.items():
-            dep_str = f" (requires: {', '.join(deps)})" if deps else ""
-            print(f"  {name:15s}  {script}{dep_str}")
+        for package in PACKAGES:
+            deps = f"  needs {', '.join(package.deps)}" if package.deps else ""
+            where = ", ".join(package.platforms)
+            print(f"{package.name:12} {package.version:16} [{where}]{deps}")
         return
 
-    # Determine which libraries to install
-    if args.only:
-        requested = [s.strip() for s in args.only.split(",")]
-        for name in requested:
-            if name not in LIBS:
-                log_err(f"Unknown library: {name}")
-                log(f"Available: {', '.join(LIBS.keys())}")
-                sys.exit(1)
-    else:
-        requested = list(LIBS.keys())
+    platform = detect_platform(args.platform)
+    only = [part.strip() for part in args.only.split(",") if part.strip()] if args.only else None
+    packages = selected_packages(platform, only)
+    prefix = args.prefix.expanduser().resolve()
 
-    # Build order
-    build_order = topo_sort(requested)
-
-    # Compute all dependency prefixes for argument passing
-    all_dep_prefixes: dict[str, Path] = {}
-    for name in build_order:
-        all_dep_prefixes[name] = lib_prefix(args.prefix, name)
-
-    # Print plan
-    print(f"\n{BOLD}Build plan:{RESET}  prefix = {args.prefix}\n")
-    for i, name in enumerate(build_order, 1):
-        deps = LIBS[name][1]
-        dep_str = f"  (deps: {', '.join(deps)})" if deps else ""
-        prefix = lib_prefix(args.prefix, name)
-        print(f"  {i:2d}. {name:15s} -> {prefix}{dep_str}")
-    print()
+    print(f"platform {platform}")
+    print(f"prefix   {prefix}")
+    print("plan:")
+    for index, package in enumerate(packages, 1):
+        print(f"  {index:2}. {package.name} {package.version}")
 
     if args.dry_run:
-        print("Dry run — nothing built.")
         return
 
-    # Check sudo
-    need_sudo = prefix_needs_sudo(args.prefix)
-    ensure_sudo(args.prefix)
+    require_tools(platform)
+    prefix.mkdir(parents=True, exist_ok=True)
+    probe = prefix / ".femem-write-test"
+    try:
+        probe.write_text("ok")
+    except OSError as error:
+        raise SystemExit(f"Cannot write to {prefix}: {error}") from error
+    else:
+        probe.unlink()
 
-    # Check sources
-    script_dir = Path(__file__).resolve().parent
-    sources_dir = script_dir / "sources"
-    if not args.skip_download and not sources_dir.is_dir():
-        log_warn(f"Sources directory not found: {sources_dir}")
-        log("Running download.sh first...")
-        download_script = script_dir / "download.sh"
-        if not download_script.exists():
-            log_err(f"download.sh not found: {download_script}")
-            sys.exit(1)
-        if not run_install(download_script, [], need_sudo):
-            log_err("download.sh failed")
-            sys.exit(1)
+    for package in packages:
+        download(package, ROOT / "archives")
+        extract(ROOT / "archives" / package.archive, ROOT / "sources", package.src)
+    if args.download_only:
+        print("downloads complete")
+        return
 
-    # Install
-    succeeded: list[str] = []
-    failed: list[str] = []
+    ctx = Context(
+        prefix=prefix,
+        platform=platform,
+        jobs=max(1, args.jobs),
+        platform_packages={package.name for package in selected_packages(platform, None)},
+    )
+    if platform == "msys2":
+        preflight_msys2(ctx)
 
-    for name in build_order:
-        script_name, _ = LIBS[name]
-        script_path = script_dir / script_name
-        prefix = lib_prefix(args.prefix, name)
+    audits = {
+        "openmpi": "lib/libmpi.so",
+        "openblas": "lib/libopenblas.so",
+        "metis": "lib/libmetis.so",
+        "parmetis": "lib/libparmetis.so",
+        "scalapack": "lib/libscalapack.so",
+        "hypre": "lib/libHYPRE.so",
+        "mumps": "lib/libdmumps.so",
+        "petsc": "lib/libpetsc.so",
+        "slepc": "lib/libslepc.so",
+        "mfem": "lib/libmfem.so",
+        "yaml-cpp": "lib/libyaml-cpp.so",
+    }
 
-        if args.resume and is_installed(prefix):
-            log_skip(f"{name} already installed at {prefix}")
-            succeeded.append(name)
+    for package in packages:
+        if not args.rebuild and is_current(prefix, package):
+            print(f"skip {package.name} (already installed)", flush=True)
             continue
+        print(f"\n=== {package.name} {package.version} ===", flush=True)
+        started = time.time()
+        builder = BUILDERS.get(package.name)
+        if builder is None:
+            raise SystemExit(f"No recipe for {package.name}")
+        builder(ctx, package)
+        ctx.require(package)
+        if package.name in audits:
+            ctx.audit_shared(audits[package.name])
+        write_stamp(prefix, package)
+        print(f"installed {package.name} in {time.time() - started:.0f}s", flush=True)
 
-        print(f"\n{'=' * 60}")
-        print(f"{BOLD}  [{name}]{RESET}  ->  {prefix}")
-        print(f"{'=' * 60}\n")
-
-        cmd_args = build_args(name, args.prefix, all_dep_prefixes)
-
-        if run_install(script_path, cmd_args, need_sudo, prefix):
-            log_ok(f"{name} installed to {prefix}")
-            succeeded.append(name)
-        else:
-            log_err(f"{name} FAILED")
-            failed.append(name)
-            # Stop on first failure
-            break
-
-    # Summary
-    print(f"\n{'=' * 60}")
-    print(f"{BOLD}Summary{RESET}")
-    print(f"{'=' * 60}")
-
-    if succeeded:
-        print(f"{GREEN}  Succeeded:{RESET} {', '.join(succeeded)}")
-    if failed:
-        print(f"{RED}  Failed:{RESET}    {', '.join(failed)}")
-        print(f"\nRe-run with --resume to skip already installed libraries.")
-        sys.exit(1)
-
-    print(f"\n{GREEN}All libraries installed successfully.{RESET}")
+    preset = "msys2" if platform == "msys2" else "linux"
+    print(f"\nDependencies are in {prefix}")
+    print(f"Next: cmake --preset {preset} && cmake --build --preset {preset} && ctest --preset {preset}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

@@ -5,9 +5,8 @@
 *   assembles the diffusion operator with a constant coefficient.
 */
 
-#include <format>
-
 #include <gtest/gtest.h>
+#include <iostream>
 #include <memory>
 #include <mfem.hpp>
 #include <mpi.h>
@@ -23,8 +22,8 @@ TEST(MFEM_SLAU, EigenTest)
     int fe_space_order = 2;
     auto fe_space_dim = mesh->Dimension();
 
-    std::cout << std::format("--> fe_space_order={}, mesh dim={}",
-                             fe_space_order, fe_space_dim) << std::endl;
+    std::cout << "--> fe_space_order=" << fe_space_order
+              << ", mesh dim=" << fe_space_dim << std::endl;
 
     auto fe_collection = std::make_shared<L2_FECollection>
     (

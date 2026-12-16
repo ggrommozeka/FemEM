@@ -1,0 +1,19 @@
+# Optional Spack environment. The supported path is extern/install.py.
+# This file is not required to build FemEM.
+#
+# PETSc is real double precision (~complex). FemEM hands PETSc a real
+# block system and a real SLEPc operator. petsc+complex changes PetscScalar
+# and does not match the sources. MUMPS still builds complex arithmetics
+# (+complex below is the MUMPS precision variant, not PETSc's scalar type).
+spack:
+  specs:
+    - mfem@4.9 +mpi +metis +petsc +slepc +mumps ~openmp ~suite-sparse
+    - ^petsc@3.24 +mpi +double ~complex +hypre +metis +mumps +scalapack +shared ~debug
+    - ^slepc@3.24
+    - ^hypre ~complex ~int64 +mpi ~openmp
+    - ^mumps@5.7 +mpi +double +float +complex ~openmp ~int64 +shared
+    - yaml-cpp@0.8
+    - googletest@1.15
+  view: true
+  concretizer:
+    unify: true
