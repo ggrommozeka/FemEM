@@ -176,6 +176,34 @@ enable_testing()
 # change nothing about the tolerances and avoid oversubscription under ctest.
 set(FEMEM_TEST_ENV "OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=1")
 
+# Pacman's msmpi package does not ship msmpi.dll. The Windows loader finds it
+# in the Microsoft MPI runtime directory, which a UCRT64 shell does not put
+# on PATH.
+set(FEMEM_MSMPI_BIN "")
+if(MINGW)
+    foreach(_femem_msmpi_candidate
+        "C:/Program Files/Microsoft MPI/Bin"
+        "C:/Program Files (x86)/Microsoft MPI/Bin")
+        if(EXISTS "${_femem_msmpi_candidate}/msmpi.dll")
+            set(FEMEM_MSMPI_BIN "${_femem_msmpi_candidate}")
+            break()
+        endif()
+    endforeach()
+    if(NOT FEMEM_MSMPI_BIN)
+        message(WARNING
+            "msmpi.dll was not found. Install the Microsoft MPI runtime "
+            "(msmpisetup.exe) and reconfigure before running ctest.")
+    endif()
+endif()
+
+function(femem_test_env _name)
+    set_tests_properties(${_name} PROPERTIES ENVIRONMENT "${FEMEM_TEST_ENV}")
+    if(FEMEM_MSMPI_BIN)
+        set_property(TEST ${_name} APPEND PROPERTY
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FEMEM_MSMPI_BIN}")
+    endif()
+endfunction()
+
 add_executable(run_project src/test/project/run_project.cpp)
 target_link_libraries(run_project PRIVATE femem)
 target_include_directories(run_project PRIVATE src)
@@ -207,10 +235,8 @@ foreach(_project IN LISTS FEMEM_PROJECTS)
         NAME project_${_project}
         COMMAND run_project "${CMAKE_SOURCE_DIR}/projects/${_project}/project.yaml"
     )
-    set_tests_properties(project_${_project} PROPERTIES
-        TIMEOUT 1800
-        ENVIRONMENT "${FEMEM_TEST_ENV}"
-    )
+    set_tests_properties(project_${_project} PROPERTIES TIMEOUT 1800)
+    femem_test_env(project_${_project})
 endforeach()
 
 # Each small test is its own executable. Result files are written next to
@@ -239,9 +265,7 @@ foreach(_test_source IN LISTS TEST_CPP_SOURCES)
     )
     target_link_libraries(${_test_name} PRIVATE femem GTest::gtest)
     add_test(NAME ${_test_name} COMMAND ${_test_name} WORKING_DIRECTORY "${_test_dir}")
-    set_tests_properties(${_test_name} PROPERTIES
-        TIMEOUT 600
-        ENVIRONMENT "${FEMEM_TEST_ENV}"
-    )
+    set_tests_properties(${_test_name} PROPERTIES TIMEOUT 600)
+    femem_test_env(${_test_name})
     install(TARGETS ${_test_name} RUNTIME DESTINATION bin)
 endforeach()

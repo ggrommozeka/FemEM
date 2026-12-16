@@ -47,6 +47,15 @@ for tool in mpicc mpicxx mpifort gfortran; do
     fi
 done
 
+# Pacman ships the import library and the Fortran wrapper DLL. The C runtime
+# msmpi.dll comes from the Microsoft MPI installer, not from this package.
+if [[ ! -f "/c/Program Files/Microsoft MPI/Bin/msmpi.dll" && ! -f "/c/Program Files (x86)/Microsoft MPI/Bin/msmpi.dll" ]]; then
+    echo "Microsoft MPI runtime (msmpi.dll) is not installed." >&2
+    echo "Install https://github.com/microsoft/Microsoft-MPI/releases/download/v10.1.1/msmpisetup.exe" >&2
+    echo "and leave its Bin directory on PATH. Linking can succeed without it; running the tests cannot." >&2
+    exit 1
+fi
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 "${root}/extern/install.py" --platform msys2 --prefix "${root}/extern/prefix" "$@"
 

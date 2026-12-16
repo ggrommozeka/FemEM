@@ -80,6 +80,17 @@ jobs:
             mingw-w64-ucrt-x86_64-msmpi
             mingw-w64-ucrt-x86_64-yaml-cpp
             mingw-w64-ucrt-x86_64-gtest
+      - name: Install the Microsoft MPI runtime
+        shell: pwsh
+        run: |
+          $dll = "C:\Program Files\Microsoft MPI\Bin\msmpi.dll"
+          if (-not (Test-Path $dll)) {
+            $setup = Join-Path $env:RUNNER_TEMP "msmpisetup.exe"
+            Invoke-WebRequest -Uri "https://github.com/microsoft/Microsoft-MPI/releases/download/v10.1.1/msmpisetup.exe" -OutFile $setup
+            $proc = Start-Process -FilePath $setup -ArgumentList "-unattend" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "msmpisetup.exe exited $($proc.ExitCode)" }
+          }
+          if (-not (Test-Path $dll)) { throw "msmpi.dll was not installed" }
       - name: Restore dependency prefix
         id: deps-cache
         uses: actions/cache/restore@v4
