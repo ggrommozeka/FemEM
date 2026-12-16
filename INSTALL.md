@@ -31,25 +31,33 @@ because the library drop contains `zmumps` and `cmumps` alongside `dmumps`.
 
 ## Linux
 
-The presets compile with `gcc`, `g++`, and `gfortran`, the same compilers
-the dependencies were built with.
-
-Debian 12's g++ 12 is enough. The sources do not use `<format>`, which that library does not ship.
-
-Packages on a clean Debian or Ubuntu machine:
+From a Debian or Ubuntu machine:
 
 ```bash
-sudo apt-get install build-essential gfortran cmake ninja-build pkg-config python3 ca-certificates
+scripts/build-linux.sh
+ctest --preset linux --output-on-failure
 ```
 
-Build every dependency into `extern/prefix`, then configure, build, and test:
+`scripts/build-linux.sh --test` runs the tests in the same command. The script
+installs `build-essential`, `gfortran`, `cmake`, `ninja-build`, `pkg-config`,
+`python3`, `perl`, and `ca-certificates` (with `sudo` when you are not root),
+builds dependencies into `extern/prefix`, then configures and builds the
+`linux` preset. `--skip-system-packages` skips `apt-get`. `--help` lists the
+other options.
+
+The same steps by hand:
 
 ```bash
+sudo apt-get install build-essential gfortran cmake ninja-build pkg-config python3 perl ca-certificates
 python3 extern/install.py
 cmake --preset linux
 cmake --build --preset linux
 ctest --preset linux --output-on-failure
 ```
+
+The presets compile with `gcc`, `g++`, and `gfortran`, the same compilers
+the dependencies were built with. Debian 12's g++ 12 is enough. The sources
+do not use `<format>`, which that library does not ship.
 
 `extern/install.py` writes stamps under the prefix and skips a library whose
 version and recipe have not changed. `--rebuild` builds again. `--only petsc`
@@ -76,11 +84,13 @@ Open a **UCRT64** or **MINGW64** shell, not the plain MSYS shell and not
 CLANG64. From the repository:
 
 ```bash
-extern/msys2-setup.sh
-cmake --preset msys2
-cmake --build --preset msys2
+scripts/build-msys2.sh
 ctest --preset msys2 --output-on-failure
 ```
+
+`scripts/build-msys2.sh --test` runs the tests in the same command.
+`extern/msys2-setup.sh` is the same script. `--help` lists
+`--jobs`, `--skip-system-packages`, `--skip-deps`, and `--clean`.
 
 The script installs, with pacman:
 
@@ -105,9 +115,13 @@ UCRT64's `python3` on `PATH` is MinGW CPython, which PETSc rejects.
 PETSc and MFEM are static. OpenBLAS, METIS, and the other pacman libraries
 stay DLLs in the UCRT64 `bin` directory. Pacman's `msmpi` package ships the
 import library and `libmsmpifec.dll` only. `msmpi.dll` comes from the
-Microsoft MPI runtime (`msmpisetup.exe` from the v10.1.1 release). Install
-that before `ctest`. CMake prepends the directory that contains `msmpi.dll`
-(`C:\MicrosoftMPI\Bin` or `C:\Program Files\Microsoft MPI\Bin`) to the test
+Microsoft MPI runtime. `scripts/build-msys2.sh` downloads
+`msmpisetup.exe` (v10.1.1), installs the SDK under `C:\MicrosoftMPI`, then
+runs the nested `Redist\MSMpiSetup.exe`, which is the package that writes
+`msmpi.dll`. That installer needs an elevated shell; otherwise the script
+prints the commands to run from an administrator PowerShell. CMake prepends
+the directory that contains `msmpi.dll` (`C:\MicrosoftMPI\Bin`,
+`C:\Program Files\Microsoft MPI\Bin`, or `C:\Windows\System32`) to the test
 `PATH` when the DLL is there at configure time. Launching the
 same executable from `cmd.exe` also needs `C:\msys64\ucrt64\bin` on `PATH`.
 
@@ -136,9 +150,8 @@ MS-MPI Fortran wrapper that `mingw-w64-msmpi` provides. There is no native
 OpenMPI on Windows. CLANG64 is out of scope: LLVM Flang cannot dllimport
 MS-MPI's `MPI_IN_PLACE`, and MUMPS uses that symbol unless it is patched.
 
-This path was written from the current MSYS2 PKGBUILDs and PETSc's MSYS2
-instructions. It has not been executed on a Windows machine in the change
-that added it. The GitHub Actions `MSYS2 UCRT64` job is the check.
+The GitHub Actions `MSYS2 UCRT64` job runs `scripts/build-msys2.sh` and
+`ctest` on a clean Windows runner.
 
 ## Spack
 
