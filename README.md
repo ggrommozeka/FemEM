@@ -2,6 +2,8 @@
 
 FemEM is a finite-element electromagnetics solver. One command builds it, including dependencies.
 
+The frequency-domain solver is being split into layers so a later time-domain run and a local LLG coupling can be added without a second redesign. The implementation contract for that work is [docs/agent-guide/README.md](docs/agent-guide/README.md) (Russian). It is documentation only: time stepping and LLG are specified there as extension points, not as code in this tree.
+
 ## Linux (Debian or Ubuntu)
 
 ```bash
