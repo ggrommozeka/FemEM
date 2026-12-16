@@ -94,7 +94,7 @@ jobs:
             Invoke-WebRequest -Uri "https://github.com/microsoft/Microsoft-MPI/releases/download/v10.1.1/msmpisetup.exe" -OutFile $setup
             # The bundle's parent process can exit before the MSI finishes.
             $proc = Start-Process -FilePath $setup -ArgumentList @(
-              "-unattend", "-minimal", "-installroot", "C:\MicrosoftMPI",
+              "-unattend", "-full", "-installroot", "C:\MicrosoftMPI",
               "-log", $log, "-verbose"
             ) -Wait -PassThru
             $deadline = (Get-Date).AddMinutes(3)
