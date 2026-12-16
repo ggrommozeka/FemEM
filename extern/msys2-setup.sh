@@ -49,7 +49,7 @@ done
 
 # Pacman ships the import library and the Fortran wrapper DLL. The C runtime
 # msmpi.dll comes from the Microsoft MPI installer, not from this package.
-if [[ ! -f "/c/MicrosoftMPI/Bin/msmpi.dll" && ! -f "/c/Program Files/Microsoft MPI/Bin/msmpi.dll" && ! -f "/c/Program Files (x86)/Microsoft MPI/Bin/msmpi.dll" ]]; then
+if [[ ! -f "/c/MicrosoftMPI/Bin/msmpi.dll" && ! -f "/c/Program Files/Microsoft MPI/Bin/msmpi.dll" && ! -f "/c/Program Files (x86)/Microsoft MPI/Bin/msmpi.dll" && ! -f "/c/Windows/System32/msmpi.dll" ]]; then
     echo "Microsoft MPI runtime (msmpi.dll) is not installed." >&2
     echo "Install https://github.com/microsoft/Microsoft-MPI/releases/download/v10.1.1/msmpisetup.exe" >&2
     echo "and leave its Bin directory on PATH. Linking can succeed without it; running the tests cannot." >&2

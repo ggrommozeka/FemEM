@@ -184,7 +184,8 @@ if(MINGW)
     foreach(_femem_msmpi_candidate
         "C:/MicrosoftMPI/Bin"
         "C:/Program Files/Microsoft MPI/Bin"
-        "C:/Program Files (x86)/Microsoft MPI/Bin")
+        "C:/Program Files (x86)/Microsoft MPI/Bin"
+        "C:/Windows/System32")
         if(EXISTS "${_femem_msmpi_candidate}/msmpi.dll")
             set(FEMEM_MSMPI_BIN "${_femem_msmpi_candidate}")
             break()

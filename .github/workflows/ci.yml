@@ -85,27 +85,40 @@ jobs:
         run: |
           $candidates = @(
             "C:\MicrosoftMPI\Bin\msmpi.dll",
-            "C:\Program Files\Microsoft MPI\Bin\msmpi.dll"
+            "C:\Program Files\Microsoft MPI\Bin\msmpi.dll",
+            "C:\Windows\System32\msmpi.dll"
           )
-          $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          function Find-Msmpi { $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+          $found = Find-Msmpi
           if (-not $found) {
             $setup = Join-Path $env:RUNNER_TEMP "msmpisetup.exe"
             $log = Join-Path $env:RUNNER_TEMP "msmpi-install.log"
             Invoke-WebRequest -Uri "https://github.com/microsoft/Microsoft-MPI/releases/download/v10.1.1/msmpisetup.exe" -OutFile $setup
-            # The bundle's parent process can exit before the MSI finishes.
-            $proc = Start-Process -FilePath $setup -ArgumentList @(
+            # The GitHub asset is the SDK. It drops mpiexec and a nested
+            # runtime installer, and that nested installer is what writes msmpi.dll.
+            $sdk = Start-Process -FilePath $setup -ArgumentList @(
               "-unattend", "-full", "-installroot", "C:\MicrosoftMPI",
               "-log", $log, "-verbose"
             ) -Wait -PassThru
-            $deadline = (Get-Date).AddMinutes(3)
+            $redist = "C:\MicrosoftMPI\Redist\MSMpiSetup.exe"
+            $rlog = Join-Path $env:RUNNER_TEMP "msmpi-redist.log"
+            if (Test-Path $redist) {
+              $red = Start-Process -FilePath $redist -ArgumentList @(
+                "-unattend", "-log", $rlog, "-verbose"
+              ) -Wait -PassThru
+              Write-Host "redist exit $($red.ExitCode)"
+            }
+            $deadline = (Get-Date).AddMinutes(2)
             do {
-              $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+              $found = Find-Msmpi
               if ($found) { break }
               Start-Sleep -Seconds 2
             } while ((Get-Date) -lt $deadline)
             if (-not $found) {
-              Write-Host "msmpisetup.exe exit $($proc.ExitCode)"
-              if (Test-Path $log) { Get-Content $log -Tail 100 }
+              Write-Host "sdk exit $($sdk.ExitCode)"
+              foreach ($item in @($log, $rlog)) {
+                if (Test-Path $item) { Write-Host "---- $item"; Get-Content $item -Tail 40 }
+              }
               Get-ChildItem C:\MicrosoftMPI -Recurse -ErrorAction SilentlyContinue |
                 Select-Object -ExpandProperty FullName
               throw "msmpi.dll was not installed"
