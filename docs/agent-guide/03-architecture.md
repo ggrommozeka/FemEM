@@ -4,6 +4,14 @@
 в корне модуля, `final` в `impl/`, Doxygen, табы, `using Parent`.
 Поля — данные. Функторы MFEM наружу не выходят.
 
+Общая основа вводится в фазе 1 и после этого не перестраивается.
+`PortSolver` и `FullwaveSolver` — тонкие классы фазы 1. `Newmark` и
+`LeapfrogMaxwell` — тонкие классы фазы 2. `LlgLocalMidpoint` и
+`CouplingScheduler` — тонкие классы фазы 3. Они составляют формы,
+матрицы и `la::LinearSolver`. Сетку, пространства, виды форм, материалы
+и бэкенд они не подменяют своими. Матрица использования — раздел 3.8,
+эскизы состава — раздел 3.9. Фазы 2 и 3 сейчас не реализуются.
+
 Граница проходит по форме, не по точке квадратуры. Виртуальный вызов —
 «собери `(ε E, v)` по атрибутам». Цикл по элементам остаётся внутри
 `MfemBackend`.
@@ -184,8 +192,12 @@ class Backend
 ```
 
 `MakeFieldSolver` для `pcg_ams` строит `HypreAMS` на пространстве
-Неделека и прячет его в `KSP`. Для `mumps` можно делегировать в
-`la::MakeLinearSolver`, матрица уже PETSc. Других веток нет.
+Неделека и прячет его в `KSP`. Для `mumps` и `pcg_jacobi` можно
+делегировать в `la::MakeLinearSolver`, матрица уже PETSc. Трёх веток
+достаточно: MUMPS считает частотную систему и может считать `K_eff`,
+`pcg_ams` считает `K_eff` во времени, `pcg_jacobi` считает массу
+Неделека в чехарде. Четвёртый вид решателя — повод спросить владельца,
+а не новый интерфейс.
 
 `Discrete(gradient)` — отображение `H1(p) → ND(p)`, не свободная функция
 `DiscreteGrad`, у которой в заголовке MFEM 4.9 написано ND1.
@@ -209,9 +221,17 @@ class Backend
 
 ## 3.4. Частотный путь
 
-`OperatorLibrary` по `ProblemSpec` просит бэкенд собрать те формы,
-которые уже собирают `PortCutoffFormulation`, `PortMixedFormulation` и
-`FullwaveSolver`.
+`OperatorLibrary` по `ProblemSpec` просит бэкенд собрать формы. Она не
+собирает «частотную систему» и не знает про `k0` и `γ`: коэффициенты
+подставляет тонкий решатель. Проводимость времени — `FormKind::mass`
+с картой `sigma`, не отдельный `FormKind`. Граничная масса `+γ` и
+будущая `M_Y` — один `boundary_tangential_mass`. Член `(Ms m, curl v)`
+фазы 3 — уже объявленный `mixed_weak_curl` с `Coefficient::field`.
+Пока тензор или `field` заданы, `Assemble` бросает
+`not implemented yet`.
+
+Частотный путь просит те формы, которые уже собирают
+`PortCutoffFormulation`, `PortMixedFormulation` и `FullwaveSolver`.
 
 Полноволновая задача на частоте `f`, `k0 = constants::Wavenumber(f)`:
 
@@ -245,7 +265,12 @@ namespace femem::model
 
 class MaterialLaw { /* как сейчас: Attribute, Name, EpsilonRelative, MuRelative */ };
 
-class IsotropicLaw final : public MaterialLaw { /* бывший PiecewiseMaterial */ };
+class IsotropicLaw final : public MaterialLaw
+{
+	// бывший PiecewiseMaterial, плюс sigma = 0.
+	// Частотная сборка sigma не применяет. YAML-ключ sigma фаза 1 отклоняет.
+	// Фаза 2 читает тот же слот в M_sigma.
+};
 
 // Не участвует в сборке. YAML этот объект не создаёт, пока ключ запрещён.
 struct TensorLaw final : public MaterialLaw
@@ -269,8 +294,11 @@ struct FerriteLaw
 
 `AttributeModel` хранит `unique_ptr<MaterialLaw>`. Частотный код
 по-прежнему динамически приводит к изотропному закону и отклоняет
-потери. Ветки `if (ferrite)` в сборке curl-curl нет. Если материал
-когда-нибудь станет ферритом, `μr` в Максвелле не используется.
+потери `tan_delta`. Ветки `if (ferrite)` в сборке curl-curl нет. Если
+материал станет ферритом, `μr` в Максвелле не используется: отклик даёт
+`m`, а зависимость формы от поля — указатель `Coefficient::field`, не
+новый виртуальный метод закона и не тип MFEM. Фаза 3 заполняет этот
+указатель. Иерархию `MaterialLaw` она не меняет.
 
 ## 3.6. Зарезервированные объявления
 
@@ -283,7 +311,18 @@ namespace femem::time
 {
 
 struct StepInfo { double t = 0.0; double dt = 0.0; long index = 0; };
-struct State; // E, при необходимости dE/dt и d2E/dt2, позже B и m
+
+// Слоты объявляются сразу. Пустой optional фаза 1 не заполняет.
+// Фаза 2 пишет e, de, dde и для чехарды b. Фаза 3 пишет m.
+// Добавить слот позже — смена общего интерфейса, её надо спросить.
+struct State
+{
+	std::optional<la::Vector> e;
+	std::optional<la::Vector> de;
+	std::optional<la::Vector> dde;
+	std::optional<la::Vector> b;
+	std::optional<la::Vector> m;
+};
 
 class TimeIntegrator
 {
@@ -350,3 +389,102 @@ class CouplingScheduler; // lie | strang | strang_iterated, подшаги LLG
 - `mfem::NewmarkSolver`, `mfem::SIAVSolver`, `TSALPHA2` как реализация.
 - Сосредоточение массы на тетраэдрах.
 - Вторая копия констант или вторая формула γ.
+- Второй `OperatorLibrary`, второй `LinearSolver` или вторая модель
+  материала для времени и для LLG.
+
+## 3.8. Матрица повторного использования
+
+Строка — общий интерфейс. Столбец — решатель. Клетка говорит, как
+фаза обращается с уже введённым интерфейсом.
+
+«Как есть» значит: те же типы и сигнатуры, без нового метода.
+«Расширяется» значит: тот же тип, фаза начинает заполнять слот,
+который фаза 1 уже объявила и не использовала в расчёте, либо снимает
+отказ YAML с уже зарезервированного ключа.
+«Новое» значит: тонкий класс сверху. Новое в общем слое в этой таблице
+не предусмотрено. Если реализация фазы 2 или 3 не укладывается в клетку,
+это смена интерфейса: остановиться и спросить владельца.
+
+| Интерфейс | Фаза 1. Частотное волновое | Фаза 2. Время: Ньюмарк и чехарда | Фаза 3. Максвелл + LLG |
+| --- | --- | --- | --- |
+| Пространства и `G`, `C`, `Div` | Как есть: `ND`, `H1` смешанного порта, `G`. `RT`, `L2`, `C`, `Div` собираются и проверяются, в S не входят | Как есть: `ND` для E, `RT` для B, `C` в Фарадее, `G` в законе Гаусса, `Div·C = 0` | Как есть, плюс уже объявленное векторное `H1` на регионе для `m` и `Transfer` родитель↔регион |
+| `OperatorLibrary` | Как есть: `curl_curl`, `mass` для `ε` и `1/μ`, `boundary_tangential_mass` для `+γ`. `mixed_weak_curl`, тензор и `field` объявлены и бросают, если заданы | Как есть. Проводимость — та же `mass` с `sigma`. `M_Y` — та же граничная масса. `k0` и `γ` в вид формы не добавляются | Как есть. `(Ms m, curl v)` — тот же `mixed_weak_curl` и `Coefficient::field`. Новый вид формы не заводится |
+| Материалы | Как есть: `IsotropicLaw`. Слот `sigma = 0` не применяется. `TensorLaw` и `FerriteLaw` без сборки. Ключи YAML отклоняются | Расширяется: читается тот же слот `sigma` в `M_sigma`. Иерархия законов не меняется | Расширяется: заполняется `FerriteLaw` и указатель поля. `μr` рядом с `magnetic` по-прежнему запрещён тем же разбором |
+| Границы и порты | Как есть: PEC, порт, `+γ`, профиль `la::Vector`, ведущий порт — аргумент, не зашитый столбец | Как есть для PEC и массы порта. Новое — тонкие `TimeSignal` и `ModalPortExcitation`, они умножают уже существующую правую часть, не новый `BoundaryKind` | Как есть. Магнитная область — `Region`, не новая граница |
+| `la::LinearSolver` | Как есть: MUMPS, эрмитов блок 2N как укладка данных, не как тип матрицы. `SetOperator` / `Solve` | Как есть: один `SetOperator` на `K_eff` (`pcg_ams` или MUMPS) и на массу чехарды (`pcg_jacobi`) | Как есть для шага Максвелла. Новое — узловой 3×3 внутри `LlgLocalMidpoint`, не новый глобальный KSP |
+| Вывод | Как есть: постпроцессоры порта и S. `Evaluate` / `WriteFields` объявлены и могут бросать | Расширяется: те же `Observer` и `Evaluate`. Новые подклассы — энергия, Гаусс, зонд, FFT в S той же раскладки `row * N + column` | Как есть плюс новые `Observer` для `\|m\|` и магнитной энергии |
+| Проект и YAML | Как есть: сегодняшние ключи. Резерв отклоняется по именам из [04-yaml.md](04-yaml.md) | Расширяется: снимается отказ с `analysis` времени, `sources`, `output`, `sigma`. Имена не переименовываются | Расширяется: снимается отказ с `magnetic` и `materials[].magnetic`. Второй схемы нет |
+| MPI и сетка | Как есть: `main` инициализирует MPI, HYPRE, SLEPc; `ParMesh` | Как есть | Как есть. `CreateRegion` с тем же ограничением MFEM: одно связное подмножество |
+| `fe::Backend` | Как есть: одна реализация `MfemBackend`, AMS внутри | Как есть. Шаг бэкенд не вызывает, кроме зонда и записи раз в N шагов | Как есть. Переносы LLG — уже собранные `la::Matrix` |
+| Тонкие решатели | Новое и реализуется: `PortSolver`, `FullwaveSolver` | Новое, не сейчас: `Newmark`, `LeapfrogMaxwell`, источники, наблюдатели | Новое, не сейчас: `LlgLocalMidpoint`, тела `FieldTransfer`, `CouplingScheduler` |
+
+## 3.9. Как решатель собирается из тех же интерфейсов
+
+Эскизы показывают состав. Тел `Step` в репозитории нет, и фаза 1 их
+не добавляет.
+
+Частотный волновой решатель, фаза 1, это рабочий класс:
+
+```cpp
+class FullwaveSolver final : public Solver
+{
+	// Составляет, не собирает формы сам:
+	//   Assemble(curl_curl), Assemble(mass), Assemble(boundary_tangential_mass)
+	//   PortSolver отдаёт la::Vector грани и gamma
+	//   Backend::Transfer поднимает моду в объём
+	//   la::LinearSolver kind = mumps, SetOperator + Solve
+	// Коэффициенты k0^2 и +gamma подставляет этот класс.
+};
+```
+
+Временной Ньюмарк, фаза 2, не реализуется сейчас:
+
+```cpp
+class Newmark final : public time::TimeIntegrator
+{
+	// Те же FormKind::mass, curl_curl, boundary_tangential_mass.
+	// M_eps, M_sigma, M_Y, K_curl постоянны при фиксированном dt.
+	// K_eff собирается один раз и отдаётся la::LinearSolver
+	//   (pcg_ams через MfemBackend::MakeFieldSolver или mumps).
+	// Step — новая правая часть и один Solve. Backend внутри Step нет.
+	// NewmarkParams: beta = 0.25, gamma = 0.5.
+};
+```
+
+Чехарда, фаза 2, не реализуется сейчас:
+
+```cpp
+class LeapfrogMaxwell final : public time::TimeIntegrator
+{
+	// b обновляется умножением на la::Matrix, которую Backend::Discrete(curl)
+	// уже отдал в фазе 1.
+	// Шаг E — la::LinearSolver kind = pcg_jacobi на FormKind::mass.
+	// Div·C = 0 проверяется тем же fe_boundary, новым оператором не становится.
+};
+```
+
+Связка Максвелл + LLG, фаза 3, не реализуется сейчас:
+
+```cpp
+class LlgLocalMidpoint
+{
+	// FerriteLaw и la::Vector m, h на регионе.
+	// Узлы независимы. Глобального Backend и KSP в шаге нет.
+};
+
+class CouplingScheduler final : public time::TimeIntegrator
+{
+	// Составляет уже существующее:
+	//   time::TimeIntegrator &maxwell   — Newmark или LeapfrogMaxwell
+	//   LlgLocalMidpoint
+	//   FieldTransfer
+	//     Backend::Transfer родитель↔регион, собран один раз
+	//     FormKind::mixed_weak_curl с Coefficient::field = Ms m
+	// Схема подшагов strang | strang_iterated — поле этого класса,
+	// не новый планировщик в app/.
+};
+```
+
+`FieldTransfer::FluxToField`, когда его разрешат, делает
+`h = μ0^{-1} B − Ms m`. В фазе 1 метод `= delete`. Фаза 3 пишет тело,
+сигнатуру не меняет.
