@@ -15,6 +15,7 @@
 #include <cmath>
 #include <complex>
 #include <stdexcept>
+#include <vector>
 
 namespace femem::post
 {
@@ -260,9 +261,19 @@ inline std::complex<double> VectorInner
 
 /*****************************************************************************/
 
-/*! \brief Cartesian moment of the strongest component of a transverse field.
+/*! \brief Moment that fixes the phase of a transverse mode.
 *   \param field transverse electric field
-*   \return integral of that component, used to fix the phase
+*   \return complex moment whose phase is removed from the mode
+*
+*   The integral of Et is the TE10 rule. It is zero for every mode with a
+*   full number of transverse half-waves (TE20, TE11, TM11), so the number
+*   that remains is roundoff. That sign follows the SLEPc vector, the BLAS
+*   reduction and the port numbering. The two ports of one guide then differ
+*   by pi, and arg(S21) fails while |S21| stays 1. Weights 1, x and y in the
+*   port plane keep a finite moment. A near-tie keeps the lowest index, so
+*   the TE10 choice does not flicker. When every weight is still roundoff,
+*   the phase comes from the strongest field sample, and equal peaks are
+*   broken by coordinates rather than by which one is larger in the last digit.
 */
 inline std::complex<double> DominantMoment(const result::ComplexField &field)
 {
@@ -272,8 +283,55 @@ inline std::complex<double> DominantMoment(const result::ComplexField &field)
 	}
 	auto &mesh = *field.real->ParFESpace()->GetParMesh();
 	auto &space = *field.real->ParFESpace();
-	double moment_real[3] = {0.0, 0.0, 0.0};
-	double moment_imag[3] = {0.0, 0.0, 0.0};
+	const int dimension = mesh.SpaceDimension();
+	const int axes = std::min(dimension, 3);
+
+	double lower[3] = {0.0, 0.0, 0.0};
+	double upper[3] = {0.0, 0.0, 0.0};
+	for (int axis = 0; axis < axes; ++axis)
+	{
+		lower[axis] = 1.0e300;
+		upper[axis] = -1.0e300;
+	}
+	for (int vertex = 0; vertex < mesh.GetNV(); ++vertex)
+	{
+		const double *coordinate = mesh.GetVertex(vertex);
+		for (int axis = 0; axis < axes; ++axis)
+		{
+			lower[axis] = std::min(lower[axis], coordinate[axis]);
+			upper[axis] = std::max(upper[axis], coordinate[axis]);
+		}
+	}
+	MPI_Allreduce(MPI_IN_PLACE, lower, 3, MPI_DOUBLE, MPI_MIN, mesh.GetComm());
+	MPI_Allreduce(MPI_IN_PLACE, upper, 3, MPI_DOUBLE, MPI_MAX, mesh.GetComm());
+	double span = 0.0;
+	for (int axis = 0; axis < axes; ++axis)
+	{
+		span = std::max(span, upper[axis] - lower[axis]);
+	}
+	if (!(span > 0.0))
+	{
+		span = 1.0;
+	}
+	const double middle[2] = {
+		axes > 0 ? 0.5 * (lower[0] + upper[0]) : 0.0,
+		axes > 1 ? 0.5 * (lower[1] + upper[1]) : 0.0
+	};
+
+	// weight 0 is the constant, then x and y measured from the port center.
+	// Component is the fast index, so a tie prefers the historical TE10 moment.
+	constexpr int weights = 3;
+	constexpr int slots = weights * 3;
+	double moment_real[slots] = {};
+	double moment_imag[slots] = {};
+	double norm2 = 0.0;
+
+	double peak_magnitude = -1.0;
+	double peak_position[3] = {0.0, 0.0, 0.0};
+	int peak_component = 0;
+	double peak_real = 0.0;
+	double peak_imag = 0.0;
+
 	for (int element = 0; element < mesh.GetNE(); ++element)
 	{
 		auto *transformation = mesh.GetElementTransformation(element);
@@ -281,41 +339,139 @@ inline std::complex<double> DominantMoment(const result::ComplexField &field)
 		const int order = 2 * finite.GetOrder() + 2;
 		const auto &rule = mfem::IntRules.Get(
 			transformation->GetGeometryType(), order);
-		for (int point = 0; point < rule.GetNPoints(); ++point)
+		for (int index = 0; index < rule.GetNPoints(); ++index)
 		{
-			const auto &integration = rule.IntPoint(point);
+			const auto &integration = rule.IntPoint(index);
 			transformation->SetIntPoint(&integration);
 			auto real = mfem::Vector{};
 			auto imag = mfem::Vector{};
 			field.real->GetVectorValue(element, integration, real);
 			field.imag->GetVectorValue(element, integration, imag);
+			auto position = mfem::Vector(dimension);
+			transformation->Transform(integration, position);
+			const double x = dimension > 0 ? position(0) : 0.0;
+			const double y = dimension > 1 ? position(1) : 0.0;
+			const double z = dimension > 2 ? position(2) : 0.0;
+			const double weight_value[weights] = {
+				1.0,
+				(x - middle[0]) / span,
+				(y - middle[1]) / span
+			};
 			const double weight = integration.weight * transformation->Weight();
 			const int components = std::min(real.Size(), 3);
 			for (int component = 0; component < components; ++component)
 			{
-				moment_real[component] += weight * real(component);
-				moment_imag[component] += weight * imag(component);
+				const double value_real = real(component);
+				const double value_imag = imag(component);
+				norm2 += weight * (value_real * value_real + value_imag * value_imag);
+				for (int weight_index = 0; weight_index < weights; ++weight_index)
+				{
+					const int slot = weight_index * 3 + component;
+					const double sample = weight * weight_value[weight_index];
+					moment_real[slot] += sample * value_real;
+					moment_imag[slot] += sample * value_imag;
+				}
+				const double magnitude = std::hypot(value_real, value_imag);
+				const double tie = 1.0e-6 * std::max(magnitude, peak_magnitude);
+				const bool larger = magnitude > peak_magnitude + tie;
+				const bool tied = !larger &&
+					peak_magnitude >= 0.0 &&
+					std::abs(magnitude - peak_magnitude) <= tie;
+				const bool earlier = tied && (
+					x < peak_position[0] ||
+					(x == peak_position[0] && y < peak_position[1]) ||
+					(x == peak_position[0] && y == peak_position[1] &&
+						z < peak_position[2]) ||
+					(x == peak_position[0] && y == peak_position[1] &&
+						z == peak_position[2] && component < peak_component));
+				if (peak_magnitude < 0.0 || larger || earlier)
+				{
+					peak_magnitude = magnitude;
+					peak_position[0] = x;
+					peak_position[1] = y;
+					peak_position[2] = z;
+					peak_component = component;
+					peak_real = value_real;
+					peak_imag = value_imag;
+				}
 			}
 		}
 	}
-	MPI_Allreduce(
-		MPI_IN_PLACE, moment_real, 3, MPI_DOUBLE, MPI_SUM, mesh.GetComm());
-	MPI_Allreduce(
-		MPI_IN_PLACE, moment_imag, 3, MPI_DOUBLE, MPI_SUM, mesh.GetComm());
 
-	int best = 0;
-	double best_magnitude = -1.0;
-	for (int component = 0; component < 3; ++component)
+	MPI_Allreduce(
+		MPI_IN_PLACE, moment_real, slots, MPI_DOUBLE, MPI_SUM, mesh.GetComm());
+	MPI_Allreduce(
+		MPI_IN_PLACE, moment_imag, slots, MPI_DOUBLE, MPI_SUM, mesh.GetComm());
+	MPI_Allreduce(MPI_IN_PLACE, &norm2, 1, MPI_DOUBLE, MPI_SUM, mesh.GetComm());
+
+	double best_magnitude = 0.0;
+	for (int slot = 0; slot < slots; ++slot)
 	{
-		const double magnitude = std::hypot(
-			moment_real[component], moment_imag[component]);
-		if (magnitude > best_magnitude)
+		best_magnitude = std::max(
+			best_magnitude, std::hypot(moment_real[slot], moment_imag[slot]));
+	}
+	const double floor = 1.0e-8 * std::sqrt(std::max(norm2, 0.0));
+	if (best_magnitude > floor)
+	{
+		const double accept = best_magnitude * (1.0 - 1.0e-4);
+		for (int slot = 0; slot < slots; ++slot)
 		{
-			best_magnitude = magnitude;
-			best = component;
+			const double magnitude = std::hypot(moment_real[slot], moment_imag[slot]);
+			if (magnitude >= accept)
+			{
+				return {moment_real[slot], moment_imag[slot]};
+			}
 		}
 	}
-	return {moment_real[best], moment_imag[best]};
+
+	// One sample per rank. Coordinates break a tie, so two equal peaks of
+	// opposite sign cannot swap when a reduction changes the last digit.
+	double pack[8] = {
+		peak_magnitude,
+		peak_position[0], peak_position[1], peak_position[2],
+		static_cast<double>(peak_component),
+		peak_real, peak_imag, 0.0
+	};
+	int ranks = 1;
+	MPI_Comm_size(mesh.GetComm(), &ranks);
+	auto gathered = std::vector<double>(static_cast<std::size_t>(ranks) * 8);
+	MPI_Allgather(
+		pack, 8, MPI_DOUBLE, gathered.data(), 8, MPI_DOUBLE, mesh.GetComm());
+	int chosen = 0;
+	for (int rank = 1; rank < ranks; ++rank)
+	{
+		const double *left = gathered.data() + static_cast<std::size_t>(chosen) * 8;
+		const double *right = gathered.data() + static_cast<std::size_t>(rank) * 8;
+		const double scale = std::max(left[0], right[0]);
+		const double tie = 1.0e-6 * std::max(scale, 1.0);
+		bool right_wins = false;
+		if (std::abs(left[0] - right[0]) > tie)
+		{
+			right_wins = right[0] > left[0];
+		}
+		else if (right[1] != left[1])
+		{
+			right_wins = right[1] < left[1];
+		}
+		else if (right[2] != left[2])
+		{
+			right_wins = right[2] < left[2];
+		}
+		else if (right[3] != left[3])
+		{
+			right_wins = right[3] < left[3];
+		}
+		else
+		{
+			right_wins = right[4] < left[4];
+		}
+		if (right_wins)
+		{
+			chosen = rank;
+		}
+	}
+	const double *winner = gathered.data() + static_cast<std::size_t>(chosen) * 8;
+	return {winner[5], winner[6]};
 }
 
 /*****************************************************************************/
